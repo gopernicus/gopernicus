@@ -53,8 +53,8 @@ limiter := goredis.NewLimiter(rdb, goredis.WithLimiterKeyPrefix("ratelimit:"))
 
 `New(rdb, opts ...BusOption)` keeps the required client explicit. Bus settings
 use `WithLogger`, `WithStreamPrefix`, `WithConsumerGroup`, `WithWorkers`,
-`WithQueueSize`, `WithBlockTimeout`, `WithRetryAfter`, `WithHandlerTimeout` and
-`WithWorkPolicy`.
+`WithQueueSize`, `WithBlockTimeout`, `WithRetryAfter`, `WithHandlerTimeout`,
+`WithWorkPolicy` and `WithWorkPool`.
 No options uses `slog.Default()`, prefix `"events:"`, group `"default"`, 4 workers,
 a queue of 1000, block timeout 5s, retry after 1m, and handler timeout 30s.
 A nil logger, empty prefix/group, nonpositive worker/queue count, and zero
@@ -254,6 +254,63 @@ Failures are logged; reclaim retries them without preventing fresh work from
 being read. Handlers read the 1-based attempt with `events.DeliveryAttempt(ctx)`:
 fresh reads are attempt 1, and reclaimed entries carry their Redis delivery count.
 
+### Sharing task workers across buses
+
+Each bus that subscribes to tasks starts its own `WithWorkers` readers. A host
+that runs one bus per consumer group (one per listener, say) therefore holds
+buses × workers blocking `XREADGROUP` connections, and admits as many
+concurrent handlers, however little work arrives. Its Redis pool and, when
+handlers write to a database, its database pool must grow with every listener.
+
+`NewWorkPool(n)` makes a fixed set of task workers, and `WithWorkPool(pool)`
+gives a bus to it. A pooled bus starts no task workers of its own (its
+`WithWorkers` then sizes only the publisher pool). The pool's workers rotate
+over every subscribed topic of every attached bus, one reclaim-then-read turn
+at a time, the way a bus's own worker rotates over its topics. So `n` bounds,
+across every bus on the pool, both the handlers running at once and the task
+reads in flight, and the floor stays at `n` as buses are added.
+
+```go
+pool := goredis.NewWorkPool(4)
+for _, l := range listeners {
+    bus := goredis.New(rdb, goredis.WithConsumerGroup(l.Name), goredis.WithWorkPool(pool))
+    // bus.SubscribeTask(ctx, topic, l.Handle) ...
+}
+// Shutdown: close every bus, then the pool.
+```
+
+Reclaim, backoff, dead-lettering, the delivery policy and `TaskAdmin` stay
+each bus's own and behave as without a pool. Buses on one pool may use
+different clients, groups and prefixes. With more than one stream to serve, a
+worker's fresh read blocks at most 100ms before it moves on, so an idle stream
+is visited about every streams ÷ workers × 100ms.
+
+**Trade-off: shared head-of-line blocking.** A worker running a handler serves
+no other bus until the handler returns or its `HandlerTimeout` cancels it. If
+every worker is inside a slow or hung handler at once, task delivery stalls for
+**every** attached bus until one finishes: at most the handler timeout (30s by
+default) for handlers that honour cancellation, and indefinitely for one that
+ignores it. Size the pool for the handlers that may be slow at the same time,
+or keep a bus whose handlers can hang on its own workers.
+
+The same holds for Redis: if the server behind one attached bus stalls, a
+worker's turn on that bus can block for up to 5s, delaying every other bus.
+Keep buses on different Redis deployments on separate pools.
+
+Turns are shared per topic, not per bus, so a bus with more topics gets
+proportionally more of the pool. While the pool serves a single stream, a read
+blocks for the full `BlockTimeout`, so a bus that attaches during it waits once,
+up to that long, for its first read.
+
+`Bus.Close` waits for that bus's turns in progress and detaches it; the pool
+keeps serving the others. `WorkPool.Close(ctx)` stops the workers and waits for
+their current turns, including a running handler; closing the pool first
+waits for in-flight reads (up to `BlockTimeout`) and running handlers, since it
+does not cancel them. Close every bus first; a bus
+still attached to a closed pool reads no more tasks, and its later
+`SubscribeTask` returns `events.ErrClosed`. Without `WithWorkPool` nothing
+changes.
+
 ### Bounded delivery, backoff and dead letters
 
 `WithWorkPolicy(events.DeliveryPolicy{...})` is opt-in. The zero policy keeps
@@ -363,7 +420,12 @@ the host owns the shared Redis client.
   shutdown races. Bus regressions cover opaque envelope preservation, callback
   failure/panic/timeout recovery, malformed pending entries, another consumer's
   abandoned work, NOGROUP recreation, unsubscribe/peer recovery and subscription
-  readiness without setup sleeps.
+  readiness without setup sleeps. `workpool_live_test.go` runs `eventstest.RunTask`
+  with every peer on one shared pool, and checks that a pool bounds handlers and
+  task reads in flight across buses (against the per-bus default), that every
+  entry is delivered, reclaimed with its attempt and dead-lettered once while
+  buses share a pool smaller than their topic count, and that bus and pool
+  shutdown wait for running handlers while the pool keeps serving other buses.
 
 ```sh
 docker run --rm -d -p 6379:6379 redis:7
