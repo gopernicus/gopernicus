@@ -37,6 +37,10 @@
 // whole selected-handler attempt; RetryAfter must exceed it. A callback ignoring
 // cancellation can overlap reclaim, so handlers must be idempotent.
 //
+// WithWorkPool serves several buses' tasks from one fixed WorkPool, so the
+// readers and concurrent handlers stay bounded as buses are added; all of
+// them then share head-of-line blocking when every worker's handler is slow.
+//
 // WithWorkPolicy opts into bounded delivery: MaxDeliveries moves an exhausted
 // entry atomically to <prefix>dlq:<topic>, backoff raises the reclaim idle time
 // per delivery count, and the TaskAdmin methods report backlog, redeliver or

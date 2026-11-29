@@ -47,6 +47,7 @@ type busConfig struct {
 	RetryAfter     time.Duration
 	HandlerTimeout time.Duration
 	policy         events.DeliveryPolicy
+	pool           *WorkPool
 }
 
 // WithLogger selects the bus diagnostic logger. Nil uses slog.Default().
@@ -65,7 +66,14 @@ func WithConsumerGroup(group string) BusOption {
 }
 
 // WithWorkers bounds each publisher and work-consumer pool. Nonpositive uses 4.
+// With WithWorkPool it sizes only the publisher pool; the WorkPool's size
+// bounds task delivery.
 func WithWorkers(workers int) BusOption { return func(cfg *busConfig) { cfg.Workers = workers } }
+
+// WithWorkPool serves this bus's SubscribeTask work from a WorkPool shared with
+// other buses instead of from the bus's own workers. Nil keeps the bus's own
+// workers, the default. See WorkPool for the trade-off.
+func WithWorkPool(pool *WorkPool) BusOption { return func(cfg *busConfig) { cfg.pool = pool } }
 
 // WithQueueSize bounds asynchronous Emit admissions waiting for a publisher.
 // Nonpositive uses 1000.
@@ -296,6 +304,9 @@ func (b *Bus) Close(ctx context.Context) error {
 		b.closed = true
 		close(b.queue)
 		b.cancel()
+		if b.cfg.pool != nil {
+			b.cfg.pool.detach(b)
+		}
 		pubsub := b.broadcastPubsub
 		go func() {
 			if pubsub != nil {

@@ -52,14 +52,24 @@ func (b *Bus) SubscribeTask(ctx context.Context, topic string, handler events.Ha
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if pool := b.cfg.pool; pool != nil {
+		// A pooled bus has no readers of its own; the pool's workers serve
+		// it once it is attached. A closed pool would leave the
+		// subscription unread, so it refuses instead.
+		if err := pool.attach(b); err != nil {
+			return nil, err
+		}
+	}
 	b.nextID++
 	entry := handlerEntry{id: b.nextID, handler: handler}
 	b.workSubs[topic] = append(b.workSubs[topic], entry)
 	if !b.workStarted {
 		b.workStarted = true
-		for worker := range b.cfg.Workers {
-			b.wg.Add(1)
-			go b.consumeLoop(worker)
+		if b.cfg.pool == nil {
+			for worker := range b.cfg.Workers {
+				b.wg.Add(1)
+				go b.consumeLoop(worker)
+			}
 		}
 	}
 	return &workSubscription{id: entry.id, topic: topic, bus: b}, nil
@@ -158,53 +168,63 @@ func (b *Bus) consumeLoop(worker int) {
 		}
 		topic := topics[next%len(topics)]
 		next = (next + 1) % len(topics)
-		stream := b.cfg.StreamPrefix + topic
-		if !b.hasWorkTopic(topic) {
-			continue
-		}
-		claimed, cursor, err := b.reclaim(stream, consumer, cursors[topic])
-		if err != nil {
+		cursors[topic] = b.consumeStep(consumer, topic, cursors[topic], len(topics) > 1)
+	}
+}
+
+// consumeStep is one worker turn on one topic: reclaim at most one idle
+// pending entry, then read at most one fresh entry, running the handlers for
+// each. It returns the topic's reclaim cursor for the next turn. rotating
+// shortens the read's BLOCK so a worker with other streams to serve stays
+// responsive. A bus's own workers and a WorkPool's workers both run it.
+func (b *Bus) consumeStep(consumer, topic, cursor string, rotating bool) string {
+	stream := b.cfg.StreamPrefix + topic
+	if !b.hasWorkTopic(topic) {
+		return cursor
+	}
+	claimed, next, err := b.reclaim(stream, consumer, cursor)
+	if err != nil {
+		b.workReadError(stream, err)
+		return cursor
+	}
+	// Empty scans can have a nonzero cursor. Keep it to reach later pending
+	// entries rather than repeatedly inspecting the start of the list.
+	cursor = next
+	for _, c := range claimed {
+		b.processMessage(stream, consumer, c.message.ID, c.message.Values, c.attempt)
+	}
+	if b.ctx.Err() != nil {
+		return cursor
+	}
+	if !b.hasWorkTopic(topic) {
+		return cursor
+	}
+	// Alternate reclaim with fresh reads; permanent poison cannot monopolize
+	// the reader. With multiple streams, keep rotation responsive.
+	block := b.cfg.BlockTimeout
+	if rotating {
+		block = min(block, idlePoll)
+	}
+	// Clients from Open enable ContextTimeoutEnabled, so the ctx deadline
+	// becomes the socket read deadline. It must outlast BLOCK, or every idle
+	// read races Redis's empty reply and fails with an i/o timeout.
+	ctx, cancel := context.WithTimeout(b.ctx, block+opTimeout)
+	results, err := b.rdb.XReadGroup(ctx, &redis.XReadGroupArgs{
+		Group: b.cfg.ConsumerGroup, Consumer: consumer,
+		Streams: []string{stream, ">"}, Count: 1, Block: block}).Result()
+	cancel()
+	if err != nil {
+		if !errors.Is(err, redis.Nil) && !errors.Is(err, context.DeadlineExceeded) {
 			b.workReadError(stream, err)
-			continue
 		}
-		// Empty scans can have a nonzero cursor. Keep it to reach later pending
-		// entries rather than repeatedly inspecting the start of the list.
-		cursors[topic] = cursor
-		for _, c := range claimed {
-			b.processMessage(stream, consumer, c.message.ID, c.message.Values, c.attempt)
-		}
-		if b.ctx.Err() != nil {
-			return
-		}
-		if !b.hasWorkTopic(topic) {
-			continue
-		}
-		// Alternate reclaim with fresh reads; permanent poison cannot monopolize
-		// the reader. With multiple topics, keep rotation responsive.
-		block := b.cfg.BlockTimeout
-		if len(topics) > 1 {
-			block = min(block, idlePoll)
-		}
-		// Clients from Open enable ContextTimeoutEnabled, so the ctx deadline
-		// becomes the socket read deadline. It must outlast BLOCK, or every idle
-		// read races Redis's empty reply and fails with an i/o timeout.
-		ctx, cancel := context.WithTimeout(b.ctx, block+opTimeout)
-		results, err := b.rdb.XReadGroup(ctx, &redis.XReadGroupArgs{
-			Group: b.cfg.ConsumerGroup, Consumer: consumer,
-			Streams: []string{stream, ">"}, Count: 1, Block: block}).Result()
-		cancel()
-		if err != nil {
-			if !errors.Is(err, redis.Nil) && !errors.Is(err, context.DeadlineExceeded) {
-				b.workReadError(stream, err)
-			}
-			continue
-		}
-		for _, result := range results {
-			for _, message := range result.Messages {
-				b.processMessage(result.Stream, consumer, message.ID, message.Values, 1)
-			}
+		return cursor
+	}
+	for _, result := range results {
+		for _, message := range result.Messages {
+			b.processMessage(result.Stream, consumer, message.ID, message.Values, 1)
 		}
 	}
+	return cursor
 }
 
 func (b *Bus) workReadError(stream string, err error) {
