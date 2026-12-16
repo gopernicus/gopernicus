@@ -383,7 +383,7 @@ What the recipe guarantees, and what to keep when you adapt it:
 ## External identity providers
 
 Since v0.19 the pocket also admits tokens from an external identity provider
-(Firebase Auth, Auth0, Clerk, Cognito, Okta, Keycloak) as ordinary principals.
+(Auth0, Clerk, Cognito, Okta, Keycloak) as ordinary principals.
 The provider owns credentials: passwords, sign-in UI, reset, email
 verification, MFA enrollment and its own sessions. The pocket owns identity:
 the local user and its status, the `(provider name, subject) → user` mirror
@@ -392,8 +392,7 @@ pockets still see only `sdk.Principal`.
 
 - **Port and verifier.** [`sdk/capabilities/authentication`](../sdk/authentication.md)
   defines `Provider` and `Identity`; [go-oidc](../integrations/go-oidc.md) verifies
-  any OIDC issuer's JWTs; [Firebase](../integrations/firebase.md) and
-  [Auth0](../integrations/auth0.md) are presets.
+  any OIDC issuer's JWTs; [Auth0](../integrations/auth0.md) is a preset.
 - **Wiring.** An external-only host uses `authlogic.NewExternalAuthenticator`
   with `authenticationhttp.NewAuthenticator`, and needs no signer, sessions or
   mail. A hybrid host passes `auth.WithExternal(cfg)` to `New`.
@@ -401,12 +400,11 @@ pockets still see only `sdk.Principal`.
   unknown subject is provisioned only when the provider sets
   `ProvisionOnFirstVerification`, and a collision with an existing login email is
   denied and audited.
-- **Revocation.** Mutations re-check local status and, where the provider can
-  answer (Firebase), cached revocation facts compared with each token's
+- **Revocation.** Mutations re-check local status and, where the provider
+  implements a `RevocationChecker`, cached revocation facts compared with each token's
   `auth_time`. A provider outage is a 503 after a grace window, never a 401.
-- **Server-rendered pages** use the provider's own session where one exists:
-  Firebase session cookies, through a host exchange handler, and Clerk's
-  `__session`. Auth0, Cognito, Okta and Keycloak are header-only.
+- **Server-rendered pages** use the provider's own session where one exists,
+  such as Clerk's `__session`. Auth0, Cognito, Okta and Keycloak are header-only.
 - **Assurance.** `RequireMFA()`, `FreshAuth(d)`, `VerifiedEmail()`, `Tenant()`
   and `Check()` gate routes on provider facts. Provider roles are never read as
   permissions. `RequireMFA()` reads the assurance the provider asserted (see
@@ -516,7 +514,7 @@ sources the gates admit.
 The pocket README's "Assurance model" section has the full gate table and the
 self-check: after signing in with MFA, the newest `external_login` row's
 Details must read `"assurance":"aal2"`. It also has the passkey caveat and the
-per-IdP table of what each vendor emits. Auth0 and Firebase are known. Google,
+per-IdP table of what each vendor emits. Auth0 is known. Google,
 Okta and Entra ID are **unknown**, so run the self-check. The production
 refusals are in [Production posture](../guides/production-posture.md), under
 "Added by S4a", "Added by S4b" and "Added by S4c".
@@ -845,7 +843,7 @@ floor under an overridden sensitive group. With the defaults (idle off, access 1
   leeway), on every request and before the subject resolves:
   `external_subject_denied reason=authentication_age_exceeded`, or
   `reason=authenticated_at_missing` when the token carries neither claim. The event is
-  recorded once per token. On a provider that asserts `auth_time` (Firebase) it caps the
+  recorded once per token. On a provider that asserts `auth_time` it caps the
   provider's session; on an `iat`-only provider it bounds token age only (since v0.37.0,
   `RequireAuthenticationTime` refuses such tokens instead; see S4d part 4 below). In production a
   provider with no `RevocationChecker` and no bound WARNs `external_authentication_age=unbounded`.
@@ -1002,7 +1000,7 @@ unconditional change is on the verifier side, and it only admits: v0.37.0 accept
 - **Asserted authentication time.** `sdkauth.Identity.AuthTimeAsserted` (sdk v0.24.0) says
   whether `AuthenticatedAt` came from `auth_time` (or the provider's own sign-in instant) or
   only from the `iat` fallback. The sdk's `OIDC` provider sets it when `auth_time` is present
-  and valid. Firebase v0.3.0 always sets it. A host-written `Provider` leaves it false unless it
+  and valid. A host-written `Provider` leaves it false unless it
   sets it, and an unkeyed `Identity{...}` literal stops compiling.
 - **`ExternalProvider.RequireAuthenticationTime`** (opt-in, default off, R-5) turns a
   `MaxAuthenticationAge` bound into a sign-in bound: an identity whose time is only the `iat`
@@ -1010,8 +1008,8 @@ unconditional change is on the verifier side, and it only admits: v0.37.0 accept
   `external_subject_denied reason=authenticated_at_unasserted provider=<name>` row per token
   (the same once-per-token dedupe as the age reasons). Set without a positive bound it is
   `sdk.ErrInvalidInput` at construction. The provider lifetime boot line gains
-  `authentication_time=asserted_required|any`. Firebase hosts may set it at once. A
-  Google-ID-token or other `iat`-only issuer must request `auth_time` (`max_age`) first, or
+  `authentication_time=asserted_required|any`. A host whose issuer always asserts `auth_time`
+  may set it at once. A Google-ID-token or other `iat`-only issuer must request `auth_time` (`max_age`) first, or
   every token is denied. production-baseline reads it from `IDP_REQUIRE_AUTHENTICATION_TIME`.
 - **`FreshAuth` and `iat` (R-6).** `FreshAuth(within)` is unchanged: it still reads
   `AuthenticatedAt` including the `iat` fallback, so on a provider that omits `auth_time` a

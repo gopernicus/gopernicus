@@ -13,7 +13,6 @@ for the full layering rules and [NOTES.md](NOTES.md) for the decision log.
 ```
 sdk/                                stdlib-only, layered: root = kernel; pkg/ + capabilities/ (empty go.mod = structural enforcement)
 integrations/authentication/auth0/  Auth0 preset for sdk/capabilities/authentication (issuer format + claim names; zero external libs), its own module
-integrations/authentication/firebase/ Firebase Authentication preset (firebase.google.com/go/v4 Admin SDK), its own module
 integrations/cryptids/bcrypt/       password-hashing connector (x/crypto), its own module
 integrations/cryptids/go-oidc/      external-issuer bearer-JWT verification connector (coreos/go-oidc v3), its own module
 integrations/cryptids/go-webauthn/  WebAuthn relying-party connector (go-webauthn/webauthn), its own module

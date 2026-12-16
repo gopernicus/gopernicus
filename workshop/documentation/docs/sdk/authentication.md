@@ -51,16 +51,14 @@ maps them and applies `DenySignIn`. Defaults: `sub`, `email`, `email_verified`,
 
 The JWT verifier is the plain port `cryptids.JWTVerifier` in `sdk/pkg/cryptids`.
 [go-oidc](../integrations/go-oidc.md) is its integration. Vendor presets
-([Firebase](../integrations/firebase.md), [Auth0](../integrations/auth0.md))
-supply `Profile` values or whole providers, and no field or default in the
+([Auth0](../integrations/auth0.md)) supply `Profile` values, and no field or default in the
 capability names a vendor.
 
 ## MFA
 
 `Identity.MFA` means the same for every `Provider`: the provider asserted
 authentication with at least two factor categories, or an explicit MFA claim or
-flag. A one-factor sign-in leaves it false. Firebase's
-`firebase.sign_in_second_factor` claim meets it.
+flag. A one-factor sign-in leaves it false.
 
 `NewOIDC` sets `MFA` from the `MFAFlag` path or from `amr`. Since sdk v0.19.0
 the default amr rule is strict, over the IANA amr registry sorted into factor
@@ -78,7 +76,7 @@ value alone sets `MFA` and no other value does.
 `MFAMethods: []string{"mfa", "otp", "hwk", "sms", "swk", "pop"}` restores the
 sdk v0.18.0 default exactly. List a value only when the issuer emits it after a
 second factor. An empty list means the strict rule. The Auth0 preset keeps the
-defaults (Auth0 emits `["mfa"]`), and Firebase sets the flag. An IdP whose
+defaults (Auth0 emits `["mfa"]`). An IdP whose
 passkey or push sign-in emits a single possession value reads as one factor.
 The [authentication pocket](../pockets/authentication.md#assurance-and-mfa)
 turns `MFA` into the credential's assurance.
@@ -109,8 +107,7 @@ expired → `ErrInvalidCredential`, oversize rejected without calling the
 verifier, `Methods` cloned, `AuthTimeAsserted` (a valid `auth_time` → true; absent
 → `iat`, false; unparseable → `iat`, false, or `ErrInvalidCredential`), and no fabricated `Identity` on error.
 `authenticationtest.RunRevocation` pins the checker contract. go-oidc runs
-`RunProvider` against a real JWKS server, and the Firebase preset runs both
-suites hermetically and against the Auth emulator.
+`RunProvider` against a real JWKS server.
 
 See the [authentication pocket](../pockets/authentication.md) for how a host
 wires providers, and the pocket README's "External identity providers" section

@@ -59,7 +59,6 @@ The host chooses whether a password flow calls out to HIBP; development hosts us
 | Module | Implements | Notes |
 |---|---|---|
 | `integrations/authentication/auth0` | `sdkauth.Profile` preset | no library; trailing-slash `Issuer`, `org_id` tenant, machine tokens denied; `cmd` composes it with go-oidc ([details](auth0.md)) |
-| `integrations/authentication/firebase` | `sdkauth.Provider`, `sdkauth.RevocationChecker` | Firebase Admin SDK: ID tokens, session cookies (verify and mint), revocation facts; refuses emulator mode in production ([details](firebase.md)) |
 
 Presets return SDK values and never import another integration; generic OIDC
 verification lives in `integrations/cryptids/go-oidc`.

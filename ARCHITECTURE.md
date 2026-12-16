@@ -12,7 +12,6 @@ worked example `examples/cms`.
   sdk/                    module github.com/gopernicus/gopernicus/sdk                         — stdlib-only, LAYERED (sdk-layering 2026-07-10): the root package holds common vocabulary and primitives (errors/faults, context, identity, IDs, pointers, slugs); pkg/ = agnostic mechanism/vocabulary (imports the root only, flat); capabilities/ = behavioral ports + policy, defaults optional (import root+pkg, never each other)
   integrations/
     authentication/auth0/ module …/integrations/authentication/auth0    — a connector (Auth0's issuer format and claim names for sdk/capabilities/authentication; zero external libs)
-    authentication/firebase/ module …/integrations/authentication/firebase — a connector (firebase.google.com/go/v4; the Firebase Authentication preset for sdk/capabilities/authentication)
     cryptids/bcrypt/      module …/integrations/cryptids/bcrypt         — a connector (x/crypto bcrypt)
     cryptids/go-oidc/     module …/integrations/cryptids/go-oidc        — a connector (coreos/go-oidc v3; bearer-JWT verification for an external OIDC issuer, the cryptids.JWTVerifier port)
     cryptids/go-webauthn/ module …/integrations/cryptids/go-webauthn    — a connector (go-webauthn/webauthn; the WebAuthn relying-party port)
