@@ -7,9 +7,11 @@ require (
 	github.com/gopernicus/gopernicus/integrations/tracing/otel v0.3.0
 	github.com/gopernicus/gopernicus/pockets/cms v0.7.0
 	github.com/gopernicus/gopernicus/pockets/cms/stores/turso v0.4.0
+	github.com/gopernicus/gopernicus/pockets/cms/views/base v0.0.0
 	github.com/gopernicus/gopernicus/pockets/cms/views/goth v0.3.0
 	github.com/gopernicus/gopernicus/sdk v0.25.0
 	github.com/gopernicus/gopernicus/ui/goth v0.2.1
+	golang.org/x/image v0.46.0
 )
 
 require (
@@ -42,3 +44,6 @@ require (
 	google.golang.org/grpc v1.83.0 // indirect
 	google.golang.org/protobuf v1.36.11 // indirect
 )
+
+// Pre-tag: pockets/cms/views/base has no release yet; drop at its first tag.
+replace github.com/gopernicus/gopernicus/pockets/cms/views/base => ../../pockets/cms/views/base

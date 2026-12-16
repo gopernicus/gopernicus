@@ -24,3 +24,30 @@ type (
 	TermFormModel  = inbound.TermFormModel
 	ContactModel   = inbound.ContactModel
 )
+
+// Theme is the CMS pocket's public-site rendering port: every public page
+// renders through it from one Page model. The bundled default is the sibling
+// module pockets/cms/views/base (stdlib html/template over a host-owned theme
+// directory, copied from its starter). A nil Config.Theme falls back to the
+// public methods of Config.Views.
+type Theme = inbound.Theme
+
+// Public-site page model re-exported for theme implementations.
+type (
+	Page        = inbound.Page
+	PageKind    = inbound.PageKind
+	Site        = inbound.Site
+	SEO         = inbound.SEO
+	Lookup      = inbound.Lookup
+	ThemeSchema = inbound.ThemeSchema
+)
+
+// Public page kinds.
+const (
+	PageHome          = inbound.PageHome
+	PageSingle        = inbound.PageSingle
+	PageTaxonomy      = inbound.PageTaxonomy
+	PageError         = inbound.PageError
+	PageContact       = inbound.PageContact
+	PageContactThanks = inbound.PageContactThanks
+)

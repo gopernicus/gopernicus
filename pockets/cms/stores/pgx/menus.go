@@ -200,6 +200,36 @@ func (s *MenuStore) GetItem(ctx context.Context, id string) (menus.MenuItem, err
 	return row.toDomain(), nil
 }
 
+// UpdateMenu persists a menu's name and updated_at; the slug is not written.
+func (s *MenuStore) UpdateMenu(ctx context.Context, id string, m menus.Menu) (menus.Menu, error) {
+	q := `UPDATE ` + s.table(menusTable) + ` SET name = @name, updated_at = @updated_at WHERE id = @id`
+	n, err := pgxdb.ExecAffecting(ctx, s.db, q, pgx.NamedArgs{"name": m.Name, "updated_at": m.UpdatedAt.UTC(), "id": id})
+	if err != nil {
+		return menus.Menu{}, pgxdb.MapError(err)
+	}
+	if n == 0 {
+		return menus.Menu{}, sdk.ErrNotFound
+	}
+	return s.GetMenu(ctx, id)
+}
+
+// DeleteMenu removes a menu and its items in one transaction.
+func (s *MenuStore) DeleteMenu(ctx context.Context, id string) error {
+	return s.db.InTx(ctx, func(tx *pgxdb.Tx) error {
+		if _, err := tx.Exec(ctx, `DELETE FROM `+s.table(menuItemsTable)+` WHERE menu_id = @id`, pgx.NamedArgs{"id": id}); err != nil {
+			return pgxdb.MapError(err)
+		}
+		n, err := pgxdb.ExecAffecting(ctx, tx, `DELETE FROM `+s.table(menusTable)+` WHERE id = @id`, pgx.NamedArgs{"id": id})
+		if err != nil {
+			return pgxdb.MapError(err)
+		}
+		if n == 0 {
+			return sdk.ErrNotFound
+		}
+		return nil
+	})
+}
+
 // UpdateItem persists changes to an item.
 func (s *MenuStore) UpdateItem(ctx context.Context, id string, it menus.MenuItem) (menus.MenuItem, error) {
 	q := `UPDATE ` + s.table(menuItemsTable) + ` SET label = @label, url = @url, parent_id = @parent_id, position = @position, updated_at = @updated_at WHERE id = @id`

@@ -51,14 +51,14 @@ func NewMenu(ids sdk.IDGenerator, name string, now time.Time) (Menu, error) {
 	}, nil
 }
 
-// Rename updates the menu name and slug.
+// Rename updates the menu name. The slug is kept: themes look menus up by
+// slug, so renaming "Main" must not unhook the site navigation.
 func (m *Menu) Rename(name string, now time.Time) error {
 	name = strings.TrimSpace(name)
 	if err := requireName(name); err != nil {
 		return err
 	}
 	m.Name = name
-	m.Slug = sdk.Slugify(name)
 	m.UpdatedAt = now.UTC()
 	return nil
 }

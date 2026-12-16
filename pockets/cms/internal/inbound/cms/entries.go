@@ -11,6 +11,7 @@ import (
 	"strconv"
 
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/content"
+	"github.com/gopernicus/gopernicus/pockets/cms/domain/content/richtext"
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/taxonomy"
 	"github.com/gopernicus/gopernicus/pockets/cms/internal/logic/entrysvc"
 	"github.com/gopernicus/gopernicus/sdk"
@@ -24,6 +25,7 @@ type entryService interface {
 	Create(ctx context.Context, typeSlug string, in entrysvc.Input) (content.Entry, error)
 	Edit(ctx context.Context, id string, in entrysvc.Input) (content.Entry, error)
 	Get(ctx context.Context, id string) (content.Entry, error)
+	GetMany(ctx context.Context, ids []string) (map[string]content.Entry, error)
 	GetBySlug(ctx context.Context, typ, slug string) (content.Entry, error)
 	Delete(ctx context.Context, id string) error
 	List(ctx context.Context, q content.EntryQuery) (list.Page[content.Entry], error)
@@ -246,7 +248,7 @@ func (h *EntryHandlers) formModel(ctx context.Context, ct content.ContentType, h
 		Action:       action,
 		Title:        e.Title,
 		Excerpt:      e.Excerpt,
-		Body:         e.Body,
+		Body:         editorText(e.Body),
 		Author:       e.Author,
 		Status:       statusOrDraft(e.Status),
 		Hierarchical: ct.Hierarchical,
@@ -268,6 +270,9 @@ func (h *EntryHandlers) fieldInputs(ctx context.Context, ct content.ContentType,
 	out := make([]FieldInput, 0, len(ct.Fields))
 	for _, def := range ct.Fields {
 		cur := e.Fields[def.Key].Raw
+		if def.Kind == content.KindRichText {
+			cur = editorText(cur)
+		}
 		fi := FieldInput{
 			Key:      def.Key,
 			Label:    def.DisplayLabel(),
@@ -282,6 +287,10 @@ func (h *EntryHandlers) fieldInputs(ctx context.Context, ct content.ContentType,
 			fi.Options = h.assetOptions(ctx, cur)
 		case content.KindRelation:
 			fi.Options = h.relationOptions(ctx, def.RelTo, cur)
+		case content.KindSelect:
+			for _, o := range def.Options {
+				fi.Options = append(fi.Options, SelectOption{Value: o.Value, Label: o.Label, Selected: o.Value == cur})
+			}
 		}
 		out = append(out, fi)
 	}
@@ -384,6 +393,18 @@ func entryFromInput(ct content.ContentType, in entrysvc.Input) content.Entry {
 		Fields: in.Fields,
 	}
 	return e
+}
+
+// editorText is the interim HTML editor's view of a rich-text value: its plain
+// text. Saving lifts the text back to a document, so a document's formatting —
+// which only the coming JSON-API admin can author — does not survive an edit
+// through this form.
+func editorText(raw string) string {
+	d, err := richtext.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	return richtext.PlainText(d)
 }
 
 // templateOptions builds the template-picker options for ct.

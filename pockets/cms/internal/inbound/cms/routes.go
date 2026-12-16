@@ -23,6 +23,9 @@ type routerConfig struct {
 	pageCache    cacher.PageConfig
 	// maxUploadBytes is Deps.MaxUploadBytes; set by tests in this package.
 	maxUploadBytes int64
+	// theme and site are Deps.Theme and Deps.Site; set by tests in this package.
+	theme Theme
+	site  SiteConfig
 }
 
 // WithViews sets the HTML rendering port. When unset (nil), the HTML surface is
@@ -55,6 +58,11 @@ type Deps struct {
 	// MaxUploadBytes caps a media upload's request body (413 past it); zero
 	// selects 32 MiB.
 	MaxUploadBytes int64
+	// Theme renders the public site. Nil falls back to the public methods of
+	// the views passed to Mount (the legacy path).
+	Theme Theme
+	// Site is the site-wide data every public page carries.
+	Site SiteConfig
 }
 
 // Mount registers CMS routes on the given registrar. Content routes are
@@ -66,20 +74,27 @@ type Deps struct {
 // admin route unregistered (deny-by-absence); admin routes register only through
 // handleAdmin, so none can be added outside that switch.
 //
-// A nil views registers ONLY the media byte endpoint (GET /media/{id}/file) and
-// returns — the entire HTML surface (public site + admin) is not mounted (FS3).
+// The public site renders through d.Theme, or through views' public methods
+// when d.Theme is nil. The admin pages need views: a nil views mounts no admin.
+// With neither a theme nor views, ONLY the media byte endpoint
+// (GET /media/{id}/file) mounts (FS3).
 func Mount(r pockets.RouteRegistrar, d Deps, views Views, cache cacher.Storer, pageCache cacher.PageConfig, adminMW []web.Middleware, adminEnabled bool) {
 	md := NewMediaHandlers(d.Media, views, d.MaxUploadBytes)
-	if views == nil {
+	theme := d.Theme
+	if theme == nil && views != nil {
+		theme = viewsTheme{views: views, registry: d.Registry}
+	}
+	if theme == nil {
 		r.Handle("GET", "/media/{id}/file", md.Serve)
 		return
 	}
+	adminEnabled = adminEnabled && views != nil
 
 	eh := NewEntryHandlers(d.Entries, d.Taxo, d.Media, views)
 	th := NewTermHandlers(d.Taxo, views)
 	mn := NewMenuHandlers(d.Menus, views)
-	ct := NewContactHandlers(d.Contact, views)
-	pub := NewPublicHandlers(d.Entries, d.Menus, d.Taxo, d.Registry, views)
+	pub := NewPublicHandlers(d.Entries, d.Menus, d.Taxo, d.Media, d.Registry, theme, d.Site)
+	ct := NewContactHandlers(d.Contact, pub, views)
 
 	// Public pages are cacheable (TTL); admin pages never are.
 	var pubMW []web.Middleware
@@ -141,7 +156,8 @@ func Mount(r pockets.RouteRegistrar, d Deps, views Views, cache cacher.Storer, p
 	r.Handle("GET", "/category/{slug}", pub.Category, pubMW...)
 	r.Handle("GET", "/tag/{slug}", pub.Tag, pubMW...)
 
-	// Menus (admin) + a public nav render by slug.
+	// Menus (admin) + a public nav fragment by slug (views only; a theme reads
+	// menus through Page.Lookup instead).
 	handleAdmin("GET", "/menus", mn.List)
 	handleAdmin("GET", "/menus/new", mn.New)
 	handleAdmin("POST", "/menus", mn.Create)
@@ -150,7 +166,9 @@ func Mount(r pockets.RouteRegistrar, d Deps, views Views, cache cacher.Storer, p
 	handleAdmin("GET", "/menu-items/{id}/edit", mn.EditItem)
 	handleAdmin("POST", "/menu-items/{id}", mn.UpdateItem)
 	handleAdmin("POST", "/menu-items/{id}/delete", mn.DeleteItem)
-	r.Handle("GET", "/menu/{slug}", mn.PublicNav)
+	if views != nil {
+		r.Handle("GET", "/menu/{slug}", mn.PublicNav)
+	}
 
 	// Media management (admin) + public asset serving.
 	handleAdmin("GET", "/media", md.Library)
@@ -184,6 +202,8 @@ func BuildRouter(registry *content.Registry, entries entryService, taxo taxonomy
 		Media:          mediasvc,
 		Contact:        contact,
 		MaxUploadBytes: cfg.maxUploadBytes,
+		Theme:          cfg.theme,
+		Site:           cfg.site,
 	}, cfg.views, cache, cfg.pageCache, cfg.adminMW, len(cfg.adminMW) > 0 || cfg.adminUngated)
 
 	return h

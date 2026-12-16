@@ -1,0 +1,363 @@
+package adminapi
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/gopernicus/gopernicus/pockets/cms/domain/content"
+	"github.com/gopernicus/gopernicus/pockets/cms/domain/content/richtext"
+	"github.com/gopernicus/gopernicus/pockets/cms/internal/logic/entrysvc"
+	"github.com/gopernicus/gopernicus/sdk"
+	"github.com/gopernicus/gopernicus/sdk/pkg/list"
+	"github.com/gopernicus/gopernicus/sdk/pkg/web"
+)
+
+// entryJSON is one entry as the admin reads it. Body is the rich-text document
+// (legacy plain text lifted); Fields maps each set field to its typed JSON.
+type entryJSON struct {
+	ID          string                     `json:"id"`
+	Type        string                     `json:"type"`
+	Slug        string                     `json:"slug"`
+	Title       string                     `json:"title"`
+	Status      string                     `json:"status"`
+	Excerpt     string                     `json:"excerpt"`
+	Author      string                     `json:"author"`
+	Template    string                     `json:"template"`
+	ParentID    string                     `json:"parent_id"`
+	MenuOrder   int                        `json:"menu_order"`
+	Body        json.RawMessage            `json:"body"`
+	Fields      map[string]json.RawMessage `json:"fields"`
+	TermIDs     []string                   `json:"term_ids"`
+	PublishedAt *time.Time                 `json:"published_at"`
+	CreatedAt   time.Time                  `json:"created_at"`
+	UpdatedAt   time.Time                  `json:"updated_at"`
+}
+
+// entrySummaryJSON is one row of an entry list.
+type entrySummaryJSON struct {
+	ID          string     `json:"id"`
+	Type        string     `json:"type"`
+	Slug        string     `json:"slug"`
+	Title       string     `json:"title"`
+	Status      string     `json:"status"`
+	PublishedAt *time.Time `json:"published_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+}
+
+// entryInput is an entry write. PUT replaces the whole entry: an omitted field
+// is cleared, and TermIDs replaces the entry's terms. Type is required on
+// create and, on update, must match the entry's type when given.
+type entryInput struct {
+	Type      string                     `json:"type"`
+	Title     string                     `json:"title"`
+	Excerpt   string                     `json:"excerpt"`
+	Body      json.RawMessage            `json:"body"`
+	Author    string                     `json:"author"`
+	Status    string                     `json:"status"`
+	Template  string                     `json:"template"`
+	ParentID  string                     `json:"parent_id"`
+	MenuOrder int                        `json:"menu_order"`
+	Fields    map[string]json.RawMessage `json:"fields"`
+	TermIDs   []string                   `json:"term_ids"`
+}
+
+// listEntries answers GET entries?type=&status=&q=&order=&limit=&cursor=. q
+// matches the title (a case-insensitive literal substring), which is how the
+// admin finds an entry to relate or link to.
+func (h *handlers) listEntries(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	ct, ok := h.registry.Type(q.Get("type"))
+	if !ok {
+		web.RespondJSONError(w, web.ErrBadRequest("type must name a registered content type"))
+		return
+	}
+	status := content.Status(q.Get("status"))
+	if status != "" && status != content.StatusDraft && status != content.StatusPublished {
+		web.RespondJSONError(w, web.ErrBadRequest("status must be draft or published"))
+		return
+	}
+	order, err := list.ParseOrder(content.OrderFields, q.Get("order"), content.DefaultOrder)
+	if err != nil {
+		web.RespondJSONError(w, web.ErrBadRequest("order is not a supported ordering"))
+		return
+	}
+	limit := 0
+	if s := q.Get("limit"); s != "" {
+		if limit, err = strconv.Atoi(s); err != nil || limit < 0 {
+			web.RespondJSONError(w, web.ErrBadRequest("limit must be a non-negative integer"))
+			return
+		}
+	}
+	page, err := h.entries.List(r.Context(), content.EntryQuery{Type: ct.Slug, Status: status, Request: list.Request{
+		Cursor: q.Get("cursor"),
+		Limit:  limit,
+		Order:  order,
+		Search: q.Get("q"),
+	}})
+	if err != nil {
+		respondError(w, err)
+		return
+	}
+	_ = web.RespondJSONOK(w, list.MapPage(page, func(e content.Entry) entrySummaryJSON {
+		return entrySummaryJSON{ID: e.ID, Type: e.Type, Slug: e.Slug, Title: e.Title, Status: string(e.Status), PublishedAt: e.PublishedAt, UpdatedAt: e.UpdatedAt}
+	}))
+}
+
+// getEntry answers GET entries/{id}.
+func (h *handlers) getEntry(w http.ResponseWriter, r *http.Request) {
+	h.respondEntry(w, r, r.PathValue("id"), http.StatusOK)
+}
+
+// createEntry answers POST entries.
+func (h *handlers) createEntry(w http.ResponseWriter, r *http.Request) {
+	body, err := web.DecodeJSONLimit[entryInput](r, maxEntryBodyBytes)
+	if err != nil {
+		web.RespondJSONError(w, web.ErrValidation(err))
+		return
+	}
+	ct, ok := h.registry.Type(body.Type)
+	if !ok {
+		web.RespondJSONError(w, web.ErrBadRequest("type must name a registered content type"))
+		return
+	}
+	in, err := toInput(ct, body)
+	if err != nil {
+		respondError(w, err)
+		return
+	}
+	e, err := h.entries.Create(r.Context(), ct.Slug, in)
+	if err != nil {
+		respondError(w, err)
+		return
+	}
+	if err := h.entries.SetTerms(r.Context(), e.ID, body.TermIDs); err != nil {
+		respondError(w, err)
+		return
+	}
+	h.respondEntry(w, r, e.ID, http.StatusCreated)
+}
+
+// updateEntry answers PUT entries/{id}.
+func (h *handlers) updateEntry(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	current, err := h.entries.Get(r.Context(), id)
+	if err != nil {
+		respondError(w, err)
+		return
+	}
+	body, err := web.DecodeJSONLimit[entryInput](r, maxEntryBodyBytes)
+	if err != nil {
+		web.RespondJSONError(w, web.ErrValidation(err))
+		return
+	}
+	if body.Type != "" && body.Type != current.Type {
+		web.RespondJSONError(w, web.ErrBadRequest("an entry's type cannot change"))
+		return
+	}
+	ct, ok := h.registry.Type(current.Type)
+	if !ok {
+		respondError(w, fmt.Errorf("content type %q not registered: %w", current.Type, sdk.ErrNotFound))
+		return
+	}
+	in, err := toInput(ct, body)
+	if err != nil {
+		respondError(w, err)
+		return
+	}
+	if _, err := h.entries.Edit(r.Context(), id, in); err != nil {
+		respondError(w, err)
+		return
+	}
+	if err := h.entries.SetTerms(r.Context(), id, body.TermIDs); err != nil {
+		respondError(w, err)
+		return
+	}
+	h.respondEntry(w, r, id, http.StatusOK)
+}
+
+// deleteEntry answers DELETE entries/{id}.
+func (h *handlers) deleteEntry(w http.ResponseWriter, r *http.Request) {
+	if err := h.entries.Delete(r.Context(), r.PathValue("id")); err != nil {
+		respondError(w, err)
+		return
+	}
+	web.RespondNoContent(w)
+}
+
+// publishEntry answers POST entries/{id}/publish.
+func (h *handlers) publishEntry(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, err := h.entries.Publish(r.Context(), id); err != nil {
+		respondError(w, err)
+		return
+	}
+	h.respondEntry(w, r, id, http.StatusOK)
+}
+
+// unpublishEntry answers POST entries/{id}/unpublish.
+func (h *handlers) unpublishEntry(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, err := h.entries.Unpublish(r.Context(), id); err != nil {
+		respondError(w, err)
+		return
+	}
+	h.respondEntry(w, r, id, http.StatusOK)
+}
+
+// respondEntry re-reads the entry (so terms are loaded) and writes it.
+func (h *handlers) respondEntry(w http.ResponseWriter, r *http.Request, id string, status int) {
+	e, err := h.entries.Get(r.Context(), id)
+	if err != nil {
+		respondError(w, err)
+		return
+	}
+	out, err := toEntryJSON(e)
+	if err != nil {
+		respondError(w, err)
+		return
+	}
+	_ = web.RespondJSON(w, status, out)
+}
+
+// toInput converts a write into the service input for ct.
+func toInput(ct content.ContentType, in entryInput) (entrysvc.Input, error) {
+	body, err := decodeBody(in.Body)
+	if err != nil {
+		return entrysvc.Input{}, err
+	}
+	fields, err := decodeFields(ct, in.Fields)
+	if err != nil {
+		return entrysvc.Input{}, err
+	}
+	return entrysvc.Input{
+		Title:     in.Title,
+		Excerpt:   in.Excerpt,
+		Body:      body,
+		Author:    in.Author,
+		Status:    content.Status(in.Status),
+		Template:  in.Template,
+		ParentID:  in.ParentID,
+		MenuOrder: in.MenuOrder,
+		Fields:    fields,
+	}, nil
+}
+
+// decodeBody accepts null/absent or a rich-text document object; the service
+// validates and canonicalizes it. A JSON string is refused rather than lifted,
+// so the admin never stores quoted text by accident.
+func decodeBody(raw json.RawMessage) (string, error) {
+	if isNull(raw) {
+		return "", nil
+	}
+	if _, err := richtext.ParseJSON(raw); err != nil {
+		return "", fmt.Errorf("body: %w", err)
+	}
+	return string(raw), nil
+}
+
+// toEntryJSON converts an entry for the admin.
+func toEntryJSON(e content.Entry) (entryJSON, error) {
+	doc, err := richtext.Parse(e.Body)
+	if err != nil {
+		return entryJSON{}, fmt.Errorf("entry %s body: %w", e.ID, err)
+	}
+	body, err := json.Marshal(doc)
+	if err != nil {
+		return entryJSON{}, err
+	}
+	terms := e.TermIDs
+	if terms == nil {
+		terms = []string{}
+	}
+	return entryJSON{
+		ID:          e.ID,
+		Type:        e.Type,
+		Slug:        e.Slug,
+		Title:       e.Title,
+		Status:      string(e.Status),
+		Excerpt:     e.Excerpt,
+		Author:      e.Author,
+		Template:    e.Template,
+		ParentID:    e.ParentID,
+		MenuOrder:   e.MenuOrder,
+		Body:        body,
+		Fields:      encodeFields(e.Fields),
+		TermIDs:     terms,
+		PublishedAt: e.PublishedAt,
+		CreatedAt:   e.CreatedAt,
+		UpdatedAt:   e.UpdatedAt,
+	}, nil
+}
+
+// isNull reports whether raw is absent or JSON null.
+func isNull(raw json.RawMessage) bool {
+	t := bytes.TrimSpace(raw)
+	return len(t) == 0 || bytes.Equal(t, []byte("null"))
+}
+
+// getSingleton answers GET singletons/{type}: the one entry of a singleton
+// type (site settings), or 404 before it is first saved.
+func (h *handlers) getSingleton(w http.ResponseWriter, r *http.Request) {
+	e, err := h.entries.GetSingleton(r.Context(), r.PathValue("type"))
+	if err != nil {
+		respondError(w, err)
+		return
+	}
+	out, err := toEntryJSON(e)
+	if err != nil {
+		respondError(w, err)
+		return
+	}
+	_ = web.RespondJSONOK(w, out)
+}
+
+// putSingleton answers PUT singletons/{type}: it creates the singleton on
+// first save (201) and replaces it after (200). A blank title takes the
+// type's singular name.
+func (h *handlers) putSingleton(w http.ResponseWriter, r *http.Request) {
+	ct, ok := h.registry.Type(r.PathValue("type"))
+	if !ok || !ct.Singleton {
+		web.RespondJSONError(w, web.ErrNotFound("not a singleton type"))
+		return
+	}
+	body, err := web.DecodeJSONLimit[entryInput](r, maxEntryBodyBytes)
+	if err != nil {
+		web.RespondJSONError(w, web.ErrValidation(err))
+		return
+	}
+	if body.Type != "" && body.Type != ct.Slug {
+		web.RespondJSONError(w, web.ErrBadRequest("type does not match the path"))
+		return
+	}
+	if body.Title == "" {
+		body.Title = ct.Singular
+	}
+	in, err := toInput(ct, body)
+	if err != nil {
+		respondError(w, err)
+		return
+	}
+	current, err := h.entries.GetSingleton(r.Context(), ct.Slug)
+	switch {
+	case errors.Is(err, sdk.ErrNotFound):
+		e, err := h.entries.Create(r.Context(), ct.Slug, in)
+		if err != nil {
+			respondError(w, err)
+			return
+		}
+		h.respondEntry(w, r, e.ID, http.StatusCreated)
+	case err != nil:
+		respondError(w, err)
+	default:
+		if _, err := h.entries.Edit(r.Context(), current.ID, in); err != nil {
+			respondError(w, err)
+			return
+		}
+		h.respondEntry(w, r, current.ID, http.StatusOK)
+	}
+}

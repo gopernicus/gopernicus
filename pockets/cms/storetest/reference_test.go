@@ -111,6 +111,19 @@ func (r refEntries) Get(_ context.Context, id string) (content.Entry, error) {
 	return e, nil
 }
 
+func (r refEntries) GetMany(_ context.Context, ids []string) (map[string]content.Entry, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := map[string]content.Entry{}
+	for _, id := range ids {
+		if e, ok := r.entries[id]; ok {
+			e.TermIDs = nil
+			out[id] = e
+		}
+	}
+	return out, nil
+}
+
 func (r refEntries) GetBySlug(_ context.Context, typ, slug string) (content.Entry, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -139,7 +152,7 @@ func (r refEntries) List(_ context.Context, q content.EntryQuery) (list.Page[con
 	defer r.mu.RUnlock()
 	var all []content.Entry
 	for _, e := range r.entries {
-		if e.Type == q.Type && (q.Status == "" || e.Status == q.Status) {
+		if e.Type == q.Type && (q.Status == "" || e.Status == q.Status) && list.MatchesSearch(e.Title, q.Search) {
 			all = append(all, e)
 		}
 	}
@@ -151,7 +164,7 @@ func (r refEntries) ListByTerm(_ context.Context, termID string, q content.Entry
 	defer r.mu.RUnlock()
 	var matched []content.Entry
 	for id, e := range r.entries {
-		if e.Type != q.Type || (q.Status != "" && e.Status != q.Status) {
+		if e.Type != q.Type || (q.Status != "" && e.Status != q.Status) || !list.MatchesSearch(e.Title, q.Search) {
 			continue
 		}
 		for _, tid := range r.entryTerms[id] {
@@ -479,6 +492,33 @@ func (r refMenus) UpdateItem(_ context.Context, id string, item menus.MenuItem) 
 	return item, nil
 }
 
+func (r refMenus) UpdateMenu(_ context.Context, id string, m menus.Menu) (menus.Menu, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cur, ok := r.menus[id]
+	if !ok {
+		return menus.Menu{}, sdk.ErrNotFound
+	}
+	cur.Name, cur.UpdatedAt = m.Name, m.UpdatedAt
+	r.menus[id] = cur
+	return cur, nil
+}
+
+func (r refMenus) DeleteMenu(_ context.Context, id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.menus[id]; !ok {
+		return sdk.ErrNotFound
+	}
+	delete(r.menus, id)
+	for iid, it := range r.items {
+		if it.MenuID == id {
+			delete(r.items, iid)
+		}
+	}
+	return nil
+}
+
 func (r refMenus) DeleteItem(_ context.Context, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -508,6 +548,30 @@ func (r refAssets) Get(_ context.Context, id string) (media.Asset, error) {
 	if !ok {
 		return media.Asset{}, sdk.ErrNotFound
 	}
+	return a, nil
+}
+
+func (r refAssets) GetMany(_ context.Context, ids []string) (map[string]media.Asset, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := map[string]media.Asset{}
+	for _, id := range ids {
+		if a, ok := r.assets[id]; ok {
+			out[id] = a
+		}
+	}
+	return out, nil
+}
+
+func (r refAssets) UpdateAlt(_ context.Context, id, alt string) (media.Asset, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	a, ok := r.assets[id]
+	if !ok {
+		return media.Asset{}, sdk.ErrNotFound
+	}
+	a.Alt = alt
+	r.assets[id] = a
 	return a, nil
 }
 

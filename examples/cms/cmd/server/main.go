@@ -21,6 +21,7 @@ import (
 	"github.com/gopernicus/gopernicus/pockets"
 	"github.com/gopernicus/gopernicus/pockets/cms"
 	cmsturso "github.com/gopernicus/gopernicus/pockets/cms/stores/turso"
+	cmsgoth "github.com/gopernicus/gopernicus/pockets/cms/views/goth"
 	"github.com/gopernicus/gopernicus/sdk"
 	"github.com/gopernicus/gopernicus/sdk/capabilities/cacher"
 	"github.com/gopernicus/gopernicus/sdk/capabilities/filestorage"
@@ -30,6 +31,10 @@ import (
 	"github.com/gopernicus/gopernicus/sdk/pkg/web"
 	uigoth "github.com/gopernicus/gopernicus/ui/goth"
 	uigothassets "github.com/gopernicus/gopernicus/ui/goth/assets"
+
+	// WebP joins PNG, JPEG and GIF in the decoders cms reads an upload's
+	// width and height with (see cms.Config.AllowedMediaTypes).
+	_ "golang.org/x/image/webp"
 )
 
 // gothAssetBasePath is the public URL prefix this host serves the ui/goth
@@ -150,26 +155,34 @@ func run(ctx context.Context, log *slog.Logger, mode environment.Mode) error {
 
 	// The ui/goth presentation bundle backs the admin pages; the host serves the
 	// kit's fingerprinted assets (the admin pages' stylesheet) under the path the
-	// bundle names. The host's custom public-site theme embeds the ui/goth default,
-	// so its admin/forms pages render through the bundle while the public chrome
-	// stays ACME-branded.
+	// bundle names.
 	bundle, err := uigoth.New(uigoth.WithAssetBasePath(gothAssetBasePath))
 	if err != nil {
 		return err
 	}
-	cmsViews, err := theme.New(bundle)
+	cmsViews, err := cmsgoth.New(bundle)
 	if err != nil {
 		return err
 	}
 	uigothStatic := web.NewStaticFileServer(uigothassets.FS, web.WithAssetPrefix("dist/"))
 	uigothStatic.AddRoutes(router, gothAssetBasePath)
 
+	// The public site renders through this host's own theme (html/template,
+	// copied from the pocket's starter); the host serves its assets.
+	siteTheme, err := theme.New()
+	if err != nil {
+		return err
+	}
+	router.Handle(http.MethodGet, siteTheme.AssetPrefix()+"{path...}", siteTheme.AssetHandler().ServeHTTP)
+
 	// Mount the CMS pocket: the store adapter supplies the repositories (the
 	// schema was applied pre-boot by the host's migration runner); the pocket
 	// wires its services + routes.
 	repos := cmsturso.Repositories(db)
 	cmsCfg := cms.Config{
-		Views:     cmsViews, // host-owned custom public-site theme (the §6 seam) over ui/goth
+		Views:     cmsViews,  // the admin pages (ui/goth)
+		Theme:     siteTheme, // the public site (host-owned theme)
+		SiteName:  "ACME",
 		Blobs:     diskStore,
 		Cache:     cacher.NewMemory(), // in-memory public-page cache; redis later
 		Mailer:    sender,

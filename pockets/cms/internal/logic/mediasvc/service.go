@@ -4,8 +4,13 @@
 package mediasvc
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"image"
+	_ "image/gif"  // registers GIF for image.DecodeConfig
+	_ "image/jpeg" // registers JPEG for image.DecodeConfig
+	_ "image/png"  // registers PNG for image.DecodeConfig
 	"io"
 	"mime"
 	"slices"
@@ -15,6 +20,10 @@ import (
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/media"
 	"github.com/gopernicus/gopernicus/sdk"
 )
+
+// dimensionBytes bounds how much of an upload is kept to read its width and
+// height: enough for a JPEG whose frame header sits behind a large EXIF block.
+const dimensionBytes = 1 << 20
 
 // Clock returns the current time. Injected so tests can pin timestamps.
 type Clock func() time.Time
@@ -78,10 +87,52 @@ func (s *MediaService) Upload(ctx context.Context, filename, contentType string,
 	if mt, _, err := mime.ParseMediaType(contentType); err != nil || !slices.Contains(s.allowed, mt) {
 		return media.Asset{}, fmt.Errorf("unsupported file type; allowed: %s: %w", strings.Join(s.allowed, ", "), sdk.ErrInvalidInput)
 	}
-	if err := s.blobs.Upload(ctx, a.StorageKey, reader); err != nil {
+	head := &prefixBuffer{max: dimensionBytes}
+	if err := s.blobs.Upload(ctx, a.StorageKey, io.TeeReader(reader, head)); err != nil {
 		return media.Asset{}, err
 	}
+	a.Width, a.Height = dimensions(head.Bytes())
 	return s.assets.Create(ctx, a)
+}
+
+// dimensions reads an image's width and height from its first bytes. It
+// knows PNG, JPEG and GIF, plus any format the host registers with the image
+// package (a blank import of golang.org/x/image/webp adds WebP). Anything
+// else, including a non-image, is 0x0.
+func dimensions(head []byte) (int, int) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(head))
+	if err != nil {
+		return 0, 0
+	}
+	return cfg.Width, cfg.Height
+}
+
+// prefixBuffer keeps the first max bytes written to it and discards the rest,
+// always reporting a full write so it never stops the tee it sits behind.
+type prefixBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (p *prefixBuffer) Write(b []byte) (int, error) {
+	if room := p.max - p.buf.Len(); room > 0 {
+		p.buf.Write(b[:min(room, len(b))])
+	}
+	return len(b), nil
+}
+
+// Bytes returns the kept prefix.
+func (p *prefixBuffer) Bytes() []byte { return p.buf.Bytes() }
+
+// GetMany returns the assets with the given ids, keyed by id; absent ids are
+// left out.
+func (s *MediaService) GetMany(ctx context.Context, ids []string) (map[string]media.Asset, error) {
+	return s.assets.GetMany(ctx, ids)
+}
+
+// UpdateAlt sets an asset's alt text (trimmed).
+func (s *MediaService) UpdateAlt(ctx context.Context, id, alt string) (media.Asset, error) {
+	return s.assets.UpdateAlt(ctx, id, strings.TrimSpace(alt))
 }
 
 // GetAsset returns the asset metadata with the given id.

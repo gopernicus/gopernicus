@@ -56,6 +56,23 @@ func (s *Service) ListMenus(ctx context.Context) ([]menus.Menu, error) {
 	return s.repo.ListMenus(ctx)
 }
 
+// RenameMenu changes a menu's name (its slug is kept, see menus.Menu.Rename).
+func (s *Service) RenameMenu(ctx context.Context, id, name string) (menus.Menu, error) {
+	m, err := s.repo.GetMenu(ctx, id)
+	if err != nil {
+		return menus.Menu{}, err
+	}
+	if err := m.Rename(name, s.clock()); err != nil {
+		return menus.Menu{}, err
+	}
+	return s.repo.UpdateMenu(ctx, id, m)
+}
+
+// DeleteMenu removes a menu and its items.
+func (s *Service) DeleteMenu(ctx context.Context, id string) error {
+	return s.repo.DeleteMenu(ctx, id)
+}
+
 // Items returns a menu's items ordered for tree/nav display.
 func (s *Service) Items(ctx context.Context, menuID string) ([]menus.MenuItem, error) {
 	return s.repo.ItemsForMenu(ctx, menuID)

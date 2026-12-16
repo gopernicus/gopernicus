@@ -49,6 +49,16 @@ func (r *fakeRepo) Get(_ context.Context, id string) (content.Entry, error) {
 	return e, nil
 }
 
+func (r *fakeRepo) GetMany(_ context.Context, ids []string) (map[string]content.Entry, error) {
+	out := map[string]content.Entry{}
+	for _, id := range ids {
+		if e, ok := r.entries[id]; ok {
+			out[id] = e
+		}
+	}
+	return out, nil
+}
+
 func (r *fakeRepo) GetBySlug(_ context.Context, typ, slug string) (content.Entry, error) {
 	for _, e := range r.entries {
 		if e.Type == typ && e.Slug == slug {

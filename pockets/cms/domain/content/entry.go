@@ -18,7 +18,7 @@ type Entry struct {
 	Slug        string
 	Title       string
 	Status      Status // reuses the existing draft/published VO
-	Body        string // raw markdown (universal long-form field)
+	Body        string // rich-text document JSON (package richtext); legacy plain text lifts on read
 	Excerpt     string
 	Author      string
 	Template    string // which registered template renders it

@@ -152,6 +152,9 @@ func TestRegister_GatedMountsRouteSet(t *testing.T) {
 		if slices.Contains(publicRouteSet, route) {
 			want = 0
 		}
+		if strings.Contains(route, " /admin/api/") {
+			want = 2 // the API's cross-origin/JSON guard, then the gate
+		}
 		if mw != want {
 			t.Errorf("route %q carries %d middleware, want %d", route, mw, want)
 		}

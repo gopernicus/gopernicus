@@ -21,6 +21,8 @@ type Asset struct {
 	Size        int64
 	StorageKey  string // path within the blob store
 	Alt         string // alt text for images
+	Width       int    // pixels, for an image whose format the host can decode; 0 otherwise
+	Height      int    // pixels; 0 when Width is
 	CreatedAt   time.Time
 }
 

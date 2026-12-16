@@ -1,0 +1,431 @@
+package adminapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/gopernicus/gopernicus/pockets/cms/domain/content"
+	"github.com/gopernicus/gopernicus/pockets/cms/internal/logic/entrysvc"
+	"github.com/gopernicus/gopernicus/sdk"
+	"github.com/gopernicus/gopernicus/sdk/capabilities/cacher"
+	"github.com/gopernicus/gopernicus/sdk/pkg/list"
+	"github.com/gopernicus/gopernicus/sdk/pkg/web"
+)
+
+// landing is a host type exercising every codec path.
+var landing = content.ContentType{
+	Slug: "landing", Singular: "Landing", Plural: "Landings", Routable: true,
+	Templates: []string{"default"},
+	Fields: []content.FieldDef{
+		{Key: "subtitle", Kind: content.KindText},
+		{Key: "count", Kind: content.KindNumber},
+		{Key: "featured", Kind: content.KindBool},
+		{Key: "intro", Kind: content.KindRichText},
+		{Key: "cta", Kind: content.KindLink},
+		{Key: "layout", Kind: content.KindBlocks},
+		{Key: "pin", Kind: "map/location"},
+	},
+}
+
+// settings is a singleton type.
+var settings = content.ContentType{Slug: "settings", Singular: "Settings", Plural: "Settings", Singleton: true,
+	Fields: []content.FieldDef{{Key: "tagline", Kind: content.KindText}}}
+
+// hero is a registered block.
+var hero = content.BlockDef{Type: "hero", Label: "Hero", Fields: []content.FieldDef{
+	{Key: "heading", Kind: content.KindText, Required: true},
+}}
+
+// memEntries is a minimal in-memory content.EntryRepository.
+type memEntries struct {
+	mu    sync.Mutex
+	byID  map[string]content.Entry
+	terms map[string][]string
+}
+
+func (m *memEntries) Create(_ context.Context, e content.Entry) (content.Entry, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, x := range m.byID {
+		if x.Type == e.Type && x.Slug == e.Slug {
+			return content.Entry{}, sdk.ErrAlreadyExists
+		}
+	}
+	m.byID[e.ID] = e
+	return e, nil
+}
+
+func (m *memEntries) Update(_ context.Context, id string, e content.Entry) (content.Entry, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.byID[id]; !ok {
+		return content.Entry{}, sdk.ErrNotFound
+	}
+	m.byID[id] = e
+	return e, nil
+}
+
+func (m *memEntries) Get(_ context.Context, id string) (content.Entry, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e, ok := m.byID[id]
+	if !ok {
+		return content.Entry{}, fmt.Errorf("entry %s: %w", id, sdk.ErrNotFound)
+	}
+	e.TermIDs = slices.Clone(m.terms[id])
+	return e, nil
+}
+
+func (m *memEntries) GetMany(_ context.Context, ids []string) (map[string]content.Entry, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := map[string]content.Entry{}
+	for _, id := range ids {
+		if e, ok := m.byID[id]; ok {
+			out[id] = e
+		}
+	}
+	return out, nil
+}
+
+func (m *memEntries) GetBySlug(_ context.Context, typ, slug string) (content.Entry, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, e := range m.byID {
+		if e.Type == typ && e.Slug == slug {
+			return e, nil
+		}
+	}
+	return content.Entry{}, sdk.ErrNotFound
+}
+
+func (m *memEntries) Delete(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.byID[id]; !ok {
+		return sdk.ErrNotFound
+	}
+	delete(m.byID, id)
+	return nil
+}
+
+func (m *memEntries) List(_ context.Context, q content.EntryQuery) (list.Page[content.Entry], error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []content.Entry
+	for _, e := range m.byID {
+		if e.Type == q.Type && (q.Status == "" || e.Status == q.Status) && list.MatchesSearch(e.Title, q.Search) {
+			out = append(out, e)
+		}
+	}
+	return list.MapItems(out, func(e content.Entry) content.Entry { return e }), nil
+}
+
+func (m *memEntries) ListByTerm(context.Context, string, content.EntryQuery) (list.Page[content.Entry], error) {
+	return list.Page[content.Entry]{}, errors.New("not used")
+}
+
+func (m *memEntries) SetTerms(_ context.Context, id string, termIDs []string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.terms[id] = slices.Clone(termIDs)
+	return nil
+}
+
+// newAPI mounts the admin API over a real entry service and memory store.
+func newAPI(t *testing.T, adminMW ...web.Middleware) http.Handler {
+	t.Helper()
+	h, _ := buildAPI(t, nil, adminMW)
+	return h
+}
+
+// buildAPI is newAPI with a page cache, returning the fakes behind the
+// non-entry services.
+func buildAPI(t *testing.T, cache cacher.Storer, adminMW []web.Middleware) (http.Handler, *fakes) {
+	t.Helper()
+	reg := content.NewRegistry()
+	if err := reg.RegisterKind(content.FieldKindDef{Name: "map/location", Validate: func(_ content.FieldDef, v json.RawMessage) (json.RawMessage, error) { return v, nil }}); err != nil {
+		t.Fatal(err)
+	}
+	for _, ct := range []content.ContentType{
+		{Slug: "article", Singular: "Article", Plural: "Articles", Routable: true},
+		landing,
+		settings,
+	} {
+		if err := reg.Register(ct); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := reg.RegisterBlock(hero); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Check(); err != nil {
+		t.Fatal(err)
+	}
+	store := &memEntries{byID: map[string]content.Entry{}, terms: map[string][]string{}}
+	svc := entrysvc.NewService(store, reg, sdk.NewIDGenerator(sdk.UUIDv7()), nil)
+	f := newFakes()
+	h := web.NewWebHandler()
+	Mount(h, Deps{Registry: reg, Entries: svc, Terms: f, Menus: f, Media: f, Inquiries: f, PageCache: cache}, adminMW)
+	return h, f
+}
+
+// call sends a same-origin JSON request and decodes the response into out.
+func call(t *testing.T, h http.Handler, method, path, body string, out any) int {
+	t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	if method != http.MethodGet {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if out != nil && rec.Body.Len() > 0 {
+		if err := json.Unmarshal(rec.Body.Bytes(), out); err != nil {
+			t.Fatalf("%s %s: decode %q: %v", method, path, rec.Body.String(), err)
+		}
+	}
+	return rec.Code
+}
+
+func TestGuard(t *testing.T) {
+	deny := func(http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) })
+	}
+	for _, tc := range []struct {
+		name    string
+		method  string
+		site    string
+		ctype   string
+		gate    bool
+		want    int
+		wantErr string
+	}{
+		{"cross-site POST refused before the gate", "POST", "cross-site", "application/json", true, http.StatusForbidden, "cross-origin"},
+		{"form POST refused", "POST", "same-origin", "application/x-www-form-urlencoded", false, http.StatusUnsupportedMediaType, "application/json"},
+		{"bodiless POST still needs JSON", "POST", "same-origin", "", false, http.StatusUnsupportedMediaType, "application/json"},
+		{"same-origin JSON reaches the gate", "POST", "same-origin", "application/json; charset=utf-8", true, http.StatusUnauthorized, ""},
+		{"cross-site GET is a safe read", "GET", "cross-site", "", false, http.StatusOK, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mw []web.Middleware
+			if tc.gate {
+				mw = []web.Middleware{deny}
+			}
+			h := newAPI(t, mw...)
+			path := Prefix + "/schema"
+			if tc.method == "POST" {
+				path = Prefix + "/entries"
+			}
+			req := httptest.NewRequest(tc.method, path, strings.NewReader(`{}`))
+			req.Header.Set("Sec-Fetch-Site", tc.site)
+			if tc.ctype != "" {
+				req.Header.Set("Content-Type", tc.ctype)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d, want %d (%s)", rec.Code, tc.want, rec.Body.String())
+			}
+			if tc.wantErr != "" {
+				if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+					t.Errorf("refusal content type = %q, want JSON", ct)
+				}
+				if !strings.Contains(rec.Body.String(), tc.wantErr) {
+					t.Errorf("body = %q, want it to mention %q", rec.Body.String(), tc.wantErr)
+				}
+			}
+		})
+	}
+}
+
+func TestSchema(t *testing.T) {
+	var s schemaJSON
+	if code := call(t, newAPI(t), "GET", Prefix+"/schema", "", &s); code != http.StatusOK {
+		t.Fatalf("status = %d", code)
+	}
+	if s.Contract != ContractVersion {
+		t.Errorf("contract = %q", s.Contract)
+	}
+	var slugs []string
+	for _, ty := range s.Types {
+		slugs = append(slugs, ty.Slug)
+	}
+	if !slices.Equal(slugs, []string{"article", "landing", "settings"}) {
+		t.Errorf("types = %v", slugs)
+	}
+	if len(s.Blocks) != 1 || s.Blocks[0].Type != "hero" || len(s.Blocks[0].Fields) != 1 || !s.Blocks[0].Fields[0].Required {
+		t.Errorf("blocks = %+v", s.Blocks)
+	}
+	last := s.Kinds[len(s.Kinds)-1]
+	if len(s.Kinds) != len(coreKinds)+1 || last != (kindJSON{Name: "map/location", Plugin: true}) {
+		t.Errorf("kinds = %+v", s.Kinds)
+	}
+	for _, k := range coreKinds {
+		if !k.Valid() {
+			t.Errorf("core kind %q is not Valid", k)
+		}
+	}
+}
+
+func TestEntryRoundTrip(t *testing.T) {
+	h := newAPI(t)
+	doc := `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Hello","marks":[{"type":"bold"}]}]}]}`
+	create := `{"type":"landing","title":"Spring Drive","template":"default","body":` + doc + `,
+		"fields":{"subtitle":"Give today","count":42,"featured":true,"intro":` + doc + `,
+		"cta":{"href":"https://example.org/give","label":"Give"},
+		"layout":[{"id":"b1","type":"hero","data":{"heading":"Welcome"}}],
+		"pin":{"lat":1.5,"lng":2.5}},
+		"term_ids":["t1","t2"]}`
+
+	var e entryJSON
+	if code := call(t, h, "POST", Prefix+"/entries", create, &e); code != http.StatusCreated {
+		t.Fatalf("create status = %d (%+v)", code, e)
+	}
+	if e.ID == "" || e.Slug != "spring-drive" || e.Status != string(content.StatusDraft) {
+		t.Errorf("created = %+v", e)
+	}
+	if string(e.Body) != doc {
+		t.Errorf("body = %s", e.Body)
+	}
+	want := map[string]string{
+		"subtitle": `"Give today"`, "count": `42`, "featured": `true`, "intro": doc,
+		"cta":    `{"href":"https://example.org/give","label":"Give"}`,
+		"layout": `[{"id":"b1","type":"hero","data":{"heading":"Welcome"}}]`,
+		"pin":    `{"lat":1.5,"lng":2.5}`,
+	}
+	for k, v := range want {
+		if got := string(e.Fields[k]); got != v {
+			t.Errorf("field %s = %s, want %s", k, got, v)
+		}
+	}
+	if !slices.Equal(e.TermIDs, []string{"t1", "t2"}) {
+		t.Errorf("term_ids = %v", e.TermIDs)
+	}
+
+	// PUT replaces: omitted fields clear, terms replace.
+	var u entryJSON
+	if code := call(t, h, "PUT", Prefix+"/entries/"+e.ID, `{"title":"Spring Drive","template":"default","fields":{"count":7,"featured":false},"term_ids":[]}`, &u); code != http.StatusOK {
+		t.Fatalf("update status = %d (%+v)", code, u)
+	}
+	if len(u.Fields) != 2 || string(u.Fields["count"]) != "7" || string(u.Fields["featured"]) != "false" || len(u.TermIDs) != 0 {
+		t.Errorf("updated = fields %v terms %v", u.Fields, u.TermIDs)
+	}
+	if string(u.Body) != `{"type":"doc"}` {
+		t.Errorf("cleared body = %s", u.Body)
+	}
+
+	var p entryJSON
+	if code := call(t, h, "POST", Prefix+"/entries/"+e.ID+"/publish", "", &p); code != http.StatusOK || p.Status != string(content.StatusPublished) || p.PublishedAt == nil {
+		t.Fatalf("publish = %d %+v", code, p)
+	}
+
+	var page struct {
+		Items []entrySummaryJSON `json:"items"`
+	}
+	if code := call(t, h, "GET", Prefix+"/entries?type=landing&status=published", "", &page); code != http.StatusOK || len(page.Items) != 1 || page.Items[0].ID != e.ID {
+		t.Fatalf("list = %d %+v", code, page)
+	}
+	if code := call(t, h, "GET", Prefix+"/entries?type=article", "", &page); code != http.StatusOK || len(page.Items) != 0 {
+		t.Fatalf("other-type list = %d %+v", code, page)
+	}
+
+	if code := call(t, h, "POST", Prefix+"/entries/"+e.ID+"/unpublish", "", &p); code != http.StatusOK || p.Status != string(content.StatusDraft) {
+		t.Fatalf("unpublish = %d %+v", code, p)
+	}
+	if code := call(t, h, "DELETE", Prefix+"/entries/"+e.ID, "", nil); code != http.StatusNoContent {
+		t.Fatalf("delete status = %d", code)
+	}
+	if code := call(t, h, "GET", Prefix+"/entries/"+e.ID, "", nil); code != http.StatusNotFound {
+		t.Fatalf("get after delete = %d", code)
+	}
+}
+
+func TestEntryRefusals(t *testing.T) {
+	h := newAPI(t)
+	var e entryJSON
+	if code := call(t, h, "POST", Prefix+"/entries", `{"type":"landing","title":"Base","template":"default"}`, &e); code != http.StatusCreated {
+		t.Fatalf("seed create = %d", code)
+	}
+	for _, tc := range []struct {
+		name, method, path, body string
+		want                     int
+	}{
+		{"unknown type", "POST", "/entries", `{"type":"nope","title":"x"}`, http.StatusBadRequest},
+		{"unknown field", "POST", "/entries", `{"type":"landing","title":"x","fields":{"bogus":"1"}}`, http.StatusBadRequest},
+		{"number as string", "POST", "/entries", `{"type":"landing","title":"x","fields":{"count":"42"}}`, http.StatusBadRequest},
+		{"bool as string", "POST", "/entries", `{"type":"landing","title":"x","fields":{"featured":"yes"}}`, http.StatusBadRequest},
+		{"body as a string", "POST", "/entries", `{"type":"landing","title":"x","body":"hello"}`, http.StatusBadRequest},
+		{"unregistered block", "POST", "/entries", `{"type":"landing","title":"x","fields":{"layout":[{"id":"b1","type":"nope"}]}}`, http.StatusBadRequest},
+		{"block missing a required field", "POST", "/entries", `{"type":"landing","title":"x","fields":{"layout":[{"id":"b1","type":"hero"}]}}`, http.StatusBadRequest},
+		{"unsafe rich-text link", "POST", "/entries", `{"type":"landing","title":"x","body":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"x","marks":[{"type":"link","attrs":{"href":"javascript:alert(1)"}}]}]}]}}`, http.StatusBadRequest},
+		{"not JSON", "POST", "/entries", `{`, http.StatusBadRequest},
+		{"type change", "PUT", "/entries/" + e.ID, `{"type":"article","title":"x"}`, http.StatusBadRequest},
+		{"update missing entry", "PUT", "/entries/missing", `{"title":"x"}`, http.StatusNotFound},
+		{"list without type", "GET", "/entries", ``, http.StatusBadRequest},
+		{"list bad status", "GET", "/entries?type=landing&status=gone", ``, http.StatusBadRequest},
+		{"list bad limit", "GET", "/entries?type=landing&limit=-1", ``, http.StatusBadRequest},
+		{"list bad order", "GET", "/entries?type=landing&order=nope", ``, http.StatusBadRequest},
+	} {
+		var out map[string]any
+		if code := call(t, h, tc.method, Prefix+tc.path, tc.body, &out); code != tc.want {
+			t.Errorf("%s: status = %d, want %d (%v)", tc.name, code, tc.want, out)
+		}
+	}
+}
+
+func TestEncodeValueKeepsUnparseableAsString(t *testing.T) {
+	for _, tc := range []struct {
+		v    content.Value
+		want string
+	}{
+		{content.Value{Kind: content.KindNumber, Raw: "abc"}, `"abc"`},
+		{content.Value{Kind: content.KindBool, Raw: "yes"}, `"yes"`},
+		{content.Value{Kind: content.KindRichText, Raw: "legacy text"}, `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"legacy text"}]}]}`},
+		{content.Value{Kind: content.KindDate, Raw: "2026-12-15T00:00:00Z"}, `"2026-12-15T00:00:00Z"`},
+	} {
+		if got := string(encodeValue(tc.v)); got != tc.want {
+			t.Errorf("encodeValue(%+v) = %s, want %s", tc.v, got, tc.want)
+		}
+	}
+}
+
+func TestValidationMessagesNameTheProblem(t *testing.T) {
+	h := newAPI(t)
+	for body, want := range map[string]string{
+		`{"type":"landing","title":"x","fields":{"bogus":"1"}}`:                          `field "bogus" is not a field of "landing"`,
+		`{"type":"landing","title":"x","fields":{"count":"42"}}`:                         `field "count" must be a JSON number`,
+		`{"type":"landing","title":"x","fields":{"layout":[{"id":"b1","type":"hero"}]}}`: `heading`,
+	} {
+		var out struct {
+			Message string `json:"message"`
+		}
+		call(t, h, "POST", Prefix+"/entries", body, &out)
+		if !strings.Contains(out.Message, want) || strings.HasSuffix(out.Message, "invalid input") {
+			t.Errorf("message = %q, want it to contain %q without the sentinel suffix", out.Message, want)
+		}
+	}
+}
+
+func TestEntrySearch(t *testing.T) {
+	h := newAPI(t)
+	for _, title := range []string{"Spring Drive", "Food Bank Hours", "spring cleaning"} {
+		if code := call(t, h, "POST", Prefix+"/entries", `{"type":"landing","template":"default","title":"`+title+`"}`, nil); code != http.StatusCreated {
+			t.Fatalf("create %s = %d", title, code)
+		}
+	}
+	var page struct {
+		Items []entrySummaryJSON `json:"items"`
+	}
+	if code := call(t, h, "GET", Prefix+"/entries?type=landing&q=SPRING", "", &page); code != http.StatusOK || len(page.Items) != 2 {
+		t.Fatalf("q=SPRING = %d %+v, want 2 items", code, page)
+	}
+}

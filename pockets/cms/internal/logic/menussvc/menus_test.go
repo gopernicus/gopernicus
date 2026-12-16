@@ -37,6 +37,25 @@ func (f *fakeMenus) GetMenu(ctx context.Context, id string) (menus.Menu, error) 
 	}
 	return m, nil
 }
+func (f *fakeMenus) UpdateMenu(_ context.Context, id string, m menus.Menu) (menus.Menu, error) {
+	if _, ok := f.menus[id]; !ok {
+		return menus.Menu{}, sdk.ErrNotFound
+	}
+	f.menus[id] = m
+	return m, nil
+}
+func (f *fakeMenus) DeleteMenu(_ context.Context, id string) error {
+	if _, ok := f.menus[id]; !ok {
+		return sdk.ErrNotFound
+	}
+	delete(f.menus, id)
+	for iid, it := range f.items {
+		if it.MenuID == id {
+			delete(f.items, iid)
+		}
+	}
+	return nil
+}
 func (f *fakeMenus) GetMenuBySlug(ctx context.Context, slug string) (menus.Menu, error) {
 	for _, m := range f.menus {
 		if m.Slug == slug {
@@ -161,5 +180,31 @@ func TestService_MenuErrors(t *testing.T) {
 	}
 	if _, err := svc.GetMenuItem(ctx, "nope"); !errors.Is(err, sdk.ErrNotFound) {
 		t.Errorf("missing item: %v", err)
+	}
+}
+
+func TestService_RenameKeepsSlugAndDeleteRemoves(t *testing.T) {
+	ctx := context.Background()
+	repo := newFakeMenus()
+	svc := NewService(repo, sdk.IDGenerator{}, nil)
+	m, err := svc.CreateMenu(ctx, "Main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamed, err := svc.RenameMenu(ctx, m.ID, "  Main navigation ")
+	if err != nil || renamed.Name != "Main navigation" || renamed.Slug != m.Slug {
+		t.Fatalf("RenameMenu = %+v, %v; want the new name with slug %q", renamed, err, m.Slug)
+	}
+	if _, err := svc.RenameMenu(ctx, m.ID, "   "); !errors.Is(err, sdk.ErrInvalidInput) {
+		t.Errorf("blank rename = %v, want ErrInvalidInput", err)
+	}
+	if _, err := svc.RenameMenu(ctx, "absent", "x"); !errors.Is(err, sdk.ErrNotFound) {
+		t.Errorf("rename absent = %v, want ErrNotFound", err)
+	}
+	if err := svc.DeleteMenu(ctx, m.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.GetMenu(ctx, m.ID); !errors.Is(err, sdk.ErrNotFound) {
+		t.Errorf("GetMenu after delete = %v", err)
 	}
 }

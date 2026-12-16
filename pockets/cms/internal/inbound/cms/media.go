@@ -41,6 +41,7 @@ var inlineMediaTypes = map[string]bool{
 type mediaService interface {
 	Upload(ctx context.Context, filename, contentType string, size int64, reader io.Reader) (media.Asset, error)
 	GetAsset(ctx context.Context, id string) (media.Asset, error)
+	GetMany(ctx context.Context, ids []string) (map[string]media.Asset, error)
 	ListAssets(ctx context.Context) ([]media.Asset, error)
 	OpenAsset(ctx context.Context, id string) (media.Asset, io.ReadCloser, error)
 	DeleteAsset(ctx context.Context, id string) error

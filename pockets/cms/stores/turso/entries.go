@@ -75,6 +75,14 @@ type fieldRow struct {
 	Value string `db:"value"`
 }
 
+// entryFieldRow is a fieldRow with its entry, for batched loads.
+type entryFieldRow struct {
+	EntryID string `db:"entry_id"`
+	Key     string `db:"key"`
+	Kind    string `db:"kind"`
+	Value   string `db:"value"`
+}
+
 // Create persists a new entry and its custom fields in one transaction.
 func (s *EntryStore) Create(ctx context.Context, e content.Entry) (content.Entry, error) {
 	err := s.db.InTx(ctx, func(tx *tursodb.Tx) error {
@@ -146,6 +154,52 @@ func (s *EntryStore) Get(ctx context.Context, id string) (content.Entry, error) 
 	return s.hydrate(ctx, row.toDomain())
 }
 
+// GetMany returns the entries with the given ids — spine and fields, no term
+// IDs — keyed by id, in two queries.
+func (s *EntryStore) GetMany(ctx context.Context, ids []string) (map[string]content.Entry, error) {
+	out := map[string]content.Entry{}
+	ids = uniqueIDs(ids)
+	if len(ids) == 0 {
+		return out, nil
+	}
+	in := placeholders(len(ids))
+	rows, err := s.db.Query(ctx, `SELECT `+entryColumns+` FROM entries WHERE id IN (`+in+`)`, anyArgs(ids)...)
+	if err != nil {
+		return nil, tursodb.MapError(err)
+	}
+	for rows.Next() {
+		row, err := tursodb.ScanStruct[entryRow](rows)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		e := row.toDomain()
+		e.Fields = content.Fields{}
+		out[e.ID] = e
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, tursodb.MapError(err)
+	}
+	rows.Close()
+
+	frows, err := s.db.Query(ctx, `SELECT entry_id, key, kind, value FROM entry_fields WHERE entry_id IN (`+in+`) ORDER BY entry_id, key, ordinal`, anyArgs(ids)...)
+	if err != nil {
+		return nil, tursodb.MapError(err)
+	}
+	defer frows.Close()
+	for frows.Next() {
+		row, err := tursodb.ScanStruct[entryFieldRow](frows)
+		if err != nil {
+			return nil, err
+		}
+		if e, ok := out[row.EntryID]; ok {
+			e.Fields[row.Key] = content.Value{Kind: content.FieldKind(row.Kind), Raw: row.Value}
+		}
+	}
+	return out, tursodb.MapError(frows.Err())
+}
+
 // GetBySlug returns the entry of type typ with the given slug.
 func (s *EntryStore) GetBySlug(ctx context.Context, typ, slug string) (content.Entry, error) {
 	const q = `SELECT ` + entryColumns + ` FROM entries WHERE type = ? AND slug = ?`
@@ -199,6 +253,7 @@ func (s *EntryStore) listWhere(ctx context.Context, where string, args []any, q 
 		Args:         args,
 		OrderFields:  content.OrderFields,
 		DefaultOrder: content.DefaultOrder,
+		SearchFields: content.SearchFields,
 		PK:           "id",
 		OrderValueOf: func(r entryRow, _ string) any { return r.CreatedAt.Time },
 		PKOf:         func(r entryRow) string { return r.ID },

@@ -9,15 +9,21 @@ The host builds a `ui/goth` bundle (`uigoth.New(uigoth.WithAssetBasePath(
 "/assets/goth"))`), serves its embedded fingerprinted assets under that path with
 `web.NewStaticFileServer(uigothassets.FS, web.WithAssetPrefix("dist/"))`, and passes
 the bundle to `cmsViews`. The admin CRUD pages render through the GOTH default; the
-public site is this host's custom theme (`pockets/cms/inbound/theme`, the pocket's
-view-override seam) composing the same bundle. See `ui/goth/README.md` §11 for the
-full adopter guide.
+public site is this host's own theme (`pockets/cms/inbound/theme`): the cms starter
+theme from `pockets/cms/views/base`, copied into `files/` and edited in place
+(stdlib `html/template`, no JavaScript), passed as `cms.Config.Theme`. See
+`ui/goth/README.md` §11 for the admin adopter guide.
 
 **Domains (from `pockets/cms`):** `content` (posts, hierarchical pages, and
 host-registered custom types via the Registry model), `taxonomy` (categories +
 tags), `menus` (nested nav), `media` (uploads), `messaging` (contact
-inquiries). **Surfaces:** an admin CRUD area and a themed public site
-(markdown-rendered, menu-driven nav, SEO meta, render-cached).
+inquiries). **Surfaces:** an admin CRUD area, the admin JSON API under `/admin/api`
+(schema, entries, singletons, terms, menus, media, inquiries; same-origin only, behind
+the same admin gate; a successful write clears the cached public pages) that the
+coming React admin uses, and a themed public site (menu-driven nav, SEO meta,
+render-cached). An image upload records its width and height; `cmd/server/main.go`
+adds WebP to the formats read with a blank import of `golang.org/x/image/webp`, the
+one reason this host depends on `golang.org/x/image`.
 The admin is ungated by acknowledgement (`cms.Config.AdminUngatedAcknowledged`) — demo only, refused in production.
 
 See [ARCHITECTURE.md](../../ARCHITECTURE.md) for the layering rule and
@@ -30,7 +36,7 @@ module, not here.
 
 ```
 cmd/server                 composition root — wires everything; the only place that names concrete adapters
-pockets/cms/inbound/theme  this host's custom public-site theme (the pocket's view-override seam)
+pockets/cms/inbound/theme  this host's public-site theme (copied from the cms starter, edited in place)
 workshop/migrations        host-owned migration runner — applies pockets/cms/stores/turso's scaffolded SQL pre-boot
 pockets/cms (module)      the hexagon — content, taxonomy, menus, media, messaging (services + ports); datastore-free
 pockets/cms/stores/turso  the Turso/libSQL store adapter module for pockets/cms (SQL + migrations)

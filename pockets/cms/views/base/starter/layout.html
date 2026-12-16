@@ -1,0 +1,29 @@
+{{define "layout"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{{.SEO.Title}}</title>
+{{with .SEO.Description}}<meta name="description" content="{{.}}">
+{{end}}{{with .SEO.Canonical}}<link rel="canonical" href="{{.}}">
+{{end}}{{if .SEO.NoIndex}}<meta name="robots" content="noindex">
+{{end}}<meta property="og:title" content="{{.SEO.Title}}">
+{{with .SEO.Description}}<meta property="og:description" content="{{.}}">
+{{end}}{{with .SEO.OGImage}}<meta property="og:image" content="{{.}}">
+{{end}}<link rel="stylesheet" href="{{.ThemeAsset "site.css"}}">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+  <a class="site-name" href="/">{{or .Site.Name "Home"}}</a>
+  {{template "nav" .}}
+</header>
+<main id="main">
+{{block "content" .}}{{end}}
+</main>
+<footer class="site-footer">
+  <p>{{.Site.Name}}</p>
+</footer>
+</body>
+</html>{{end}}

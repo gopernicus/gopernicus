@@ -82,6 +82,14 @@ type fieldRow struct {
 	Value string `db:"value"`
 }
 
+// entryFieldRow is a fieldRow with its entry, for batched loads.
+type entryFieldRow struct {
+	EntryID string `db:"entry_id"`
+	Key     string `db:"key"`
+	Kind    string `db:"kind"`
+	Value   string `db:"value"`
+}
+
 // Create persists a new entry and its custom fields in one transaction.
 func (s *EntryStore) Create(ctx context.Context, e content.Entry) (content.Entry, error) {
 	err := s.db.InTx(ctx, func(tx *pgxdb.Tx) error {
@@ -177,6 +185,45 @@ func (s *EntryStore) Get(ctx context.Context, id string) (content.Entry, error) 
 	return s.hydrate(ctx, row.toDomain())
 }
 
+// GetMany returns the entries with the given ids — spine and fields, no term
+// IDs — keyed by id, in two queries.
+func (s *EntryStore) GetMany(ctx context.Context, ids []string) (map[string]content.Entry, error) {
+	out := map[string]content.Entry{}
+	ids = uniqueIDs(ids)
+	if len(ids) == 0 {
+		return out, nil
+	}
+	args := pgx.NamedArgs{"ids": ids}
+	rows, err := s.db.Query(ctx, `SELECT `+entryColumns+` FROM `+s.table(entriesTable)+` WHERE id = ANY(@ids::text[])`, args)
+	if err != nil {
+		return nil, pgxdb.MapError(err)
+	}
+	spines, err := pgx.CollectRows(rows, pgx.RowToStructByName[entryRow])
+	if err != nil {
+		return nil, pgxdb.MapError(err)
+	}
+	for _, r := range spines {
+		e := r.toDomain()
+		e.Fields = content.Fields{}
+		out[e.ID] = e
+	}
+	q := `SELECT entry_id, key, kind, value FROM ` + s.table(entryFieldsTable) + ` WHERE entry_id = ANY(@ids::text[]) ORDER BY entry_id, key, ordinal`
+	frows, err := s.db.Query(ctx, q, args)
+	if err != nil {
+		return nil, pgxdb.MapError(err)
+	}
+	fields, err := pgx.CollectRows(frows, pgx.RowToStructByName[entryFieldRow])
+	if err != nil {
+		return nil, pgxdb.MapError(err)
+	}
+	for _, f := range fields {
+		if e, ok := out[f.EntryID]; ok {
+			e.Fields[f.Key] = content.Value{Kind: content.FieldKind(f.Kind), Raw: f.Value}
+		}
+	}
+	return out, nil
+}
+
 // GetBySlug returns the entry of type typ with the given slug.
 func (s *EntryStore) GetBySlug(ctx context.Context, typ, slug string) (content.Entry, error) {
 	q := `SELECT ` + entryColumns + ` FROM ` + s.table(entriesTable) + ` WHERE type = @type AND slug = @slug`
@@ -239,6 +286,7 @@ func (s *EntryStore) listPage(ctx context.Context, where string, args pgx.NamedA
 		Args:         args,
 		OrderFields:  content.OrderFields,
 		DefaultOrder: content.DefaultOrder,
+		SearchFields: content.SearchFields,
 		PK:           "id",
 		OrderValueOf: func(r entryRow, _ string) any { return r.CreatedAt },
 		PKOf:         func(r entryRow) string { return r.ID },

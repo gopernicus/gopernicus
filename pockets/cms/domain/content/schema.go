@@ -3,6 +3,7 @@ package content
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/gopernicus/gopernicus/sdk"
@@ -13,12 +14,15 @@ import (
 // code-authored data (locked decision 3) — there is no DB-stored schema and no
 // field-builder UI in v1. The generated editor renders one input per FieldDef.
 type FieldDef struct {
-	Key      string    // storage key in entry_fields
-	Label    string    // editor label; "" → derived from Key
-	Kind     FieldKind // governs coercion + which editor input renders
-	Required bool      // enforced on write by the Registry
-	RelTo    string    // KindRelation: target content type slug
-	Help     string    // optional editor help text
+	Key      string     // storage key in entry_fields
+	Label    string     // editor label; "" → derived from Key
+	Kind     FieldKind  // governs coercion + which editor input renders
+	Required bool       // enforced on write by the Registry
+	RelTo    string     // KindRelation: target content type slug
+	Help     string     // optional editor help text
+	Fields   []FieldDef // KindList: the fields of each item
+	Blocks   []string   // KindBlocks: allowed block types; empty allows every registered block
+	Options  []Option   // KindSelect: the allowed values, in display order
 }
 
 // DisplayLabel returns Label, or a title-cased fallback derived from Key.
@@ -46,6 +50,10 @@ type ContentType struct {
 	Hierarchical bool       // gates parent_id/menu_order (pages)
 	Routable     bool       // gets a public route
 	RoutePrefix  string     // public URL prefix; "" → derive from slug
+	// Singleton types hold exactly one entry (site settings): its slug is the
+	// type slug, so the (type, slug) uniqueness every store enforces refuses a
+	// second one. A singleton is neither Hierarchical nor Routable.
+	Singleton bool
 }
 
 // AdminBase returns the URL path segment for this type's admin routes, derived
@@ -92,7 +100,11 @@ func (c ContentType) SupportsTemplate(template string) bool {
 
 // Field returns the FieldDef with the given key and whether it was found.
 func (c ContentType) Field(key string) (FieldDef, bool) {
-	for _, f := range c.Fields {
+	return fieldByKey(c.Fields, key)
+}
+
+func fieldByKey(defs []FieldDef, key string) (FieldDef, bool) {
+	for _, f := range defs {
 		if f.Key == key {
 			return f, true
 		}
@@ -100,29 +112,86 @@ func (c ContentType) Field(key string) (FieldDef, bool) {
 	return FieldDef{}, false
 }
 
-// validateType enforces ContentType invariants at registration time.
-func validateType(c ContentType) error {
+// validateType enforces ContentType invariants at registration time. Kinds must
+// be core kinds or already registered; block-type references are checked later
+// by Registry.Check, so blocks may register after the types that use them.
+func (r *Registry) validateType(c ContentType) error {
 	if strings.TrimSpace(c.Slug) == "" {
 		return fmt.Errorf("content type slug is required: %w", sdk.ErrInvalidInput)
 	}
 	if strings.TrimSpace(c.Singular) == "" || strings.TrimSpace(c.Plural) == "" {
 		return fmt.Errorf("content type %q needs Singular and Plural names: %w", c.Slug, sdk.ErrInvalidInput)
 	}
-	seen := make(map[string]struct{}, len(c.Fields))
-	for _, f := range c.Fields {
+	if c.Singleton && (c.Hierarchical || c.Routable) {
+		return fmt.Errorf("content type %q: a singleton cannot be Hierarchical or Routable: %w", c.Slug, sdk.ErrInvalidInput)
+	}
+	return r.validateFieldDefs("content type "+strconv.Quote(c.Slug), c.Fields)
+}
+
+// validateFieldDefs checks a field set (a type's, a block's, or a list's item
+// fields): keys present and unique, kinds known, and per-kind requirements.
+func (r *Registry) validateFieldDefs(owner string, defs []FieldDef) error {
+	seen := make(map[string]struct{}, len(defs))
+	for _, f := range defs {
 		if strings.TrimSpace(f.Key) == "" {
-			return fmt.Errorf("content type %q has a field with no Key: %w", c.Slug, sdk.ErrInvalidInput)
-		}
-		if !f.Kind.Valid() {
-			return fmt.Errorf("content type %q field %q has invalid kind %q: %w", c.Slug, f.Key, f.Kind, sdk.ErrInvalidInput)
-		}
-		if f.Kind == KindRelation && strings.TrimSpace(f.RelTo) == "" {
-			return fmt.Errorf("content type %q relation field %q needs RelTo: %w", c.Slug, f.Key, sdk.ErrInvalidInput)
+			return fmt.Errorf("%s has a field with no Key: %w", owner, sdk.ErrInvalidInput)
 		}
 		if _, dup := seen[f.Key]; dup {
-			return fmt.Errorf("content type %q has duplicate field key %q: %w", c.Slug, f.Key, sdk.ErrInvalidInput)
+			return fmt.Errorf("%s has duplicate field key %q: %w", owner, f.Key, sdk.ErrInvalidInput)
 		}
 		seen[f.Key] = struct{}{}
+		if !f.Kind.Valid() {
+			if _, ok := r.kinds[f.Kind]; !ok {
+				return fmt.Errorf("%s field %q has invalid kind %q: %w", owner, f.Key, f.Kind, sdk.ErrInvalidInput)
+			}
+		}
+		switch f.Kind {
+		case KindRelation:
+			if strings.TrimSpace(f.RelTo) == "" {
+				return fmt.Errorf("%s relation field %q needs RelTo: %w", owner, f.Key, sdk.ErrInvalidInput)
+			}
+		case KindSelect:
+			if len(f.Options) == 0 {
+				return fmt.Errorf("%s select field %q needs Options: %w", owner, f.Key, sdk.ErrInvalidInput)
+			}
+			values := make(map[string]struct{}, len(f.Options))
+			for _, o := range f.Options {
+				if o.Value == "" {
+					return fmt.Errorf("%s select field %q has an empty option value: %w", owner, f.Key, sdk.ErrInvalidInput)
+				}
+				if _, dup := values[o.Value]; dup {
+					return fmt.Errorf("%s select field %q repeats option %q: %w", owner, f.Key, o.Value, sdk.ErrInvalidInput)
+				}
+				values[o.Value] = struct{}{}
+			}
+		case KindList:
+			if len(f.Fields) == 0 {
+				return fmt.Errorf("%s list field %q needs item Fields: %w", owner, f.Key, sdk.ErrInvalidInput)
+			}
+			if err := r.validateFieldDefs(owner+" list "+strconv.Quote(f.Key), f.Fields); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
+}
+
+// validName reports whether s is a type or kind name: lowercase letters,
+// digits, "-" and "_", optionally namespaced once as "plugin/name".
+func validName(s string) bool {
+	parts := strings.Split(s, "/")
+	if len(parts) > 2 {
+		return false
+	}
+	for _, p := range parts {
+		if p == "" {
+			return false
+		}
+		for _, c := range p {
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+				return false
+			}
+		}
+	}
+	return true
 }

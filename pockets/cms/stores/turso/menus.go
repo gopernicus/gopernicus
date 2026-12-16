@@ -127,6 +127,36 @@ func (s *MenuStore) ListMenus(ctx context.Context) ([]menus.Menu, error) {
 	return out, tursodb.MapError(rows.Err())
 }
 
+// UpdateMenu persists a menu's name and updated_at; the slug is not written.
+func (s *MenuStore) UpdateMenu(ctx context.Context, id string, m menus.Menu) (menus.Menu, error) {
+	n, err := tursodb.ExecAffecting(ctx, s.db, `UPDATE menus SET name = ?, updated_at = ? WHERE id = ?`,
+		m.Name, tursodb.FormatTime(m.UpdatedAt), id)
+	if err != nil {
+		return menus.Menu{}, tursodb.MapError(err)
+	}
+	if n == 0 {
+		return menus.Menu{}, sdk.ErrNotFound
+	}
+	return s.GetMenu(ctx, id)
+}
+
+// DeleteMenu removes a menu and its items in one transaction.
+func (s *MenuStore) DeleteMenu(ctx context.Context, id string) error {
+	return s.db.InTx(ctx, func(tx *tursodb.Tx) error {
+		if _, err := tx.Exec(ctx, `DELETE FROM menu_items WHERE menu_id = ?`, id); err != nil {
+			return tursodb.MapError(err)
+		}
+		n, err := tursodb.ExecAffecting(ctx, tx, `DELETE FROM menus WHERE id = ?`, id)
+		if err != nil {
+			return tursodb.MapError(err)
+		}
+		if n == 0 {
+			return sdk.ErrNotFound
+		}
+		return nil
+	})
+}
+
 // ItemsForMenu returns a menu's items ordered by (parent_id, position).
 func (s *MenuStore) ItemsForMenu(ctx context.Context, menuID string) ([]menus.MenuItem, error) {
 	const q = `SELECT ` + itemColumns + ` FROM menu_items WHERE menu_id = ? ORDER BY parent_id, position`

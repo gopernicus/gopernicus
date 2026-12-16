@@ -5,6 +5,7 @@ import (
 
 	tursodb "github.com/gopernicus/gopernicus/integrations/datastores/turso"
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/media"
+	"github.com/gopernicus/gopernicus/sdk"
 )
 
 // AssetStore implements media.AssetRepository (metadata) over a libSQL database.
@@ -19,7 +20,7 @@ func NewAssetStore(db *tursodb.DB) *AssetStore {
 	return &AssetStore{db: db}
 }
 
-const assetColumns = "id, filename, content_type, size, storage_key, alt, created_at"
+const assetColumns = "id, filename, content_type, size, storage_key, alt, width, height, created_at"
 
 // assetRow is the store-local, db-tagged projection of an assets row.
 type assetRow struct {
@@ -29,6 +30,8 @@ type assetRow struct {
 	Size        int64        `db:"size"`
 	StorageKey  string       `db:"storage_key"`
 	Alt         string       `db:"alt"`
+	Width       int          `db:"width"`
+	Height      int          `db:"height"`
 	CreatedAt   tursodb.Time `db:"created_at"`
 }
 
@@ -40,6 +43,8 @@ func (r assetRow) toDomain() media.Asset {
 		Size:        r.Size,
 		StorageKey:  r.StorageKey,
 		Alt:         r.Alt,
+		Width:       r.Width,
+		Height:      r.Height,
 		CreatedAt:   r.CreatedAt.Time,
 	}
 }
@@ -49,19 +54,19 @@ func (s *AssetStore) Create(ctx context.Context, a media.Asset) (media.Asset, er
 	// Empty ID → the sdk.DatabaseID strategy (amended D10): omit the id
 	// column so the schema default generates the key, read back with RETURNING.
 	if a.ID == "" {
-		const q = `INSERT INTO assets (filename, content_type, size, storage_key, alt, created_at)
-			VALUES (?, ?, ?, ?, ?, ?) RETURNING id`
+		const q = `INSERT INTO assets (filename, content_type, size, storage_key, alt, width, height, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`
 		if err := s.db.QueryRow(ctx, q,
-			a.Filename, a.ContentType, a.Size, a.StorageKey, a.Alt,
+			a.Filename, a.ContentType, a.Size, a.StorageKey, a.Alt, a.Width, a.Height,
 			tursodb.FormatTime(a.CreatedAt),
 		).Scan(&a.ID); err != nil {
 			return media.Asset{}, tursodb.MapError(err)
 		}
 		return a, nil
 	}
-	const q = `INSERT INTO assets (` + assetColumns + `) VALUES (?, ?, ?, ?, ?, ?, ?)`
+	const q = `INSERT INTO assets (` + assetColumns + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	_, err := s.db.Exec(ctx, q,
-		a.ID, a.Filename, a.ContentType, a.Size, a.StorageKey, a.Alt,
+		a.ID, a.Filename, a.ContentType, a.Size, a.StorageKey, a.Alt, a.Width, a.Height,
 		tursodb.FormatTime(a.CreatedAt),
 	)
 	if err != nil {
@@ -97,6 +102,41 @@ func (s *AssetStore) List(ctx context.Context) ([]media.Asset, error) {
 		out = append(out, row.toDomain())
 	}
 	return out, tursodb.MapError(rows.Err())
+}
+
+// GetMany returns the assets with the given ids, keyed by id.
+func (s *AssetStore) GetMany(ctx context.Context, ids []string) (map[string]media.Asset, error) {
+	out := map[string]media.Asset{}
+	ids = uniqueIDs(ids)
+	if len(ids) == 0 {
+		return out, nil
+	}
+	q := `SELECT ` + assetColumns + ` FROM assets WHERE id IN (` + placeholders(len(ids)) + `)`
+	rows, err := s.db.Query(ctx, q, anyArgs(ids)...)
+	if err != nil {
+		return nil, tursodb.MapError(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		row, err := tursodb.ScanStruct[assetRow](rows)
+		if err != nil {
+			return nil, err
+		}
+		out[row.ID] = row.toDomain()
+	}
+	return out, tursodb.MapError(rows.Err())
+}
+
+// UpdateAlt sets an asset's alt text.
+func (s *AssetStore) UpdateAlt(ctx context.Context, id, alt string) (media.Asset, error) {
+	n, err := tursodb.ExecAffecting(ctx, s.db, `UPDATE assets SET alt = ? WHERE id = ?`, alt, id)
+	if err != nil {
+		return media.Asset{}, tursodb.MapError(err)
+	}
+	if n == 0 {
+		return media.Asset{}, sdk.ErrNotFound
+	}
+	return s.Get(ctx, id)
 }
 
 // Delete removes asset metadata by id.

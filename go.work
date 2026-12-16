@@ -39,6 +39,7 @@ use (
 	./pockets/cms
 	./pockets/cms/stores/pgx
 	./pockets/cms/stores/turso
+	./pockets/cms/views/base
 	./pockets/cms/views/goth
 	./pockets/events
 	./pockets/events/stores/pgx

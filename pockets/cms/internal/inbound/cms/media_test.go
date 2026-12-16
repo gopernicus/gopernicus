@@ -282,6 +282,24 @@ func (m *memAssets) Get(_ context.Context, id string) (media.Asset, error) {
 	}
 	return a, nil
 }
+func (m *memAssets) GetMany(_ context.Context, ids []string) (map[string]media.Asset, error) {
+	out := map[string]media.Asset{}
+	for _, id := range ids {
+		if a, ok := m.byID[id]; ok {
+			out[id] = a
+		}
+	}
+	return out, nil
+}
+func (m *memAssets) UpdateAlt(_ context.Context, id, alt string) (media.Asset, error) {
+	a, ok := m.byID[id]
+	if !ok {
+		return media.Asset{}, sdk.ErrNotFound
+	}
+	a.Alt = alt
+	m.byID[id] = a
+	return a, nil
+}
 func (m *memAssets) List(context.Context) ([]media.Asset, error) {
 	out := make([]media.Asset, 0, len(m.byID))
 	for _, a := range m.byID {

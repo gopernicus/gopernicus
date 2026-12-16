@@ -65,6 +65,9 @@ func Run(t *testing.T, newRepos func(t *testing.T) cms.Repositories) {
 		t.Run("CursorPagination", func(t *testing.T) { testEntriesPagination(t, newRepos(t)) })
 		t.Run("StaleAndEmptyCursor", func(t *testing.T) { testEntriesCursorEdges(t, newRepos(t)) })
 		t.Run("TimestampPrecision", func(t *testing.T) { testEntriesPrecision(t, newRepos(t)) })
+		t.Run("GetMany", func(t *testing.T) { testEntriesGetMany(t, newRepos(t)) })
+		t.Run("SearchTitle", func(t *testing.T) { testEntriesSearchTitle(t, newRepos(t)) })
+		t.Run("TextByteExact", func(t *testing.T) { testEntriesTextByteExact(t, newRepos(t)) })
 		t.Run("List", func(t *testing.T) {
 			runEntriesPagedFamily(t, newRepos,
 				func(repos cms.Repositories, ctx context.Context, req listing.Request) (listing.Page[content.Entry], error) {
@@ -99,6 +102,7 @@ func Run(t *testing.T, newRepos func(t *testing.T) cms.Repositories) {
 		t.Run("Items", func(t *testing.T) { testMenuItems(t, newRepos(t)) })
 		t.Run("DBGeneratedIDOnEmpty", func(t *testing.T) { testMenusDBGeneratedID(t, newRepos(t)) })
 		t.Run("SuppliedIDStoredVerbatim", func(t *testing.T) { testMenusSuppliedID(t, newRepos(t)) })
+		t.Run("UpdateAndDelete", func(t *testing.T) { testMenusUpdateAndDelete(t, newRepos(t)) })
 	})
 
 	t.Run("Media", func(t *testing.T) {
@@ -107,6 +111,7 @@ func Run(t *testing.T, newRepos func(t *testing.T) cms.Repositories) {
 		t.Run("ListNewestFirst", func(t *testing.T) { testMediaListOrder(t, newRepos(t)) })
 		t.Run("DBGeneratedIDOnEmpty", func(t *testing.T) { testMediaDBGeneratedID(t, newRepos(t)) })
 		t.Run("SuppliedIDStoredVerbatim", func(t *testing.T) { testMediaSuppliedID(t, newRepos(t)) })
+		t.Run("DimensionsAltGetMany", func(t *testing.T) { testMediaDimensionsAndAlt(t, newRepos(t)) })
 	})
 
 	t.Run("Inquiries", func(t *testing.T) {

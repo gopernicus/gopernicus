@@ -456,7 +456,8 @@ internal/inbound/
   co-located `templates/` are **app-only**: a pocket core requires sdk
   only (FS1), so its render port lives in the core and its bundled default
   is the `views/<pkg>` sibling module (FS3); the pocket theming seam is
-  embed-the-sibling-default (live override: `examples/cms/pockets/cms/inbound/theme/`).
+  embed-the-sibling-default, or for the cms public site a host-owned theme
+  copied from `pockets/cms/views/base` (live: `examples/cms/pockets/cms/inbound/theme/`).
   See `pockets/README.md` §2.
 
 **`internal/outbound` vs `integrations`.** An `integration` is the *reusable*
@@ -503,8 +504,8 @@ administration; `outbound` is the framework's pgx stores placed in the host's
   `cmd` injects the framework pocket's Service into a domain-declared
   interface.
 - Pure presentation over a pocket — a theme override embedding the pocket's
-  `views/<pkg>` default — is the host pocket's **inbound**
-  (`pockets/cms/inbound/theme`).
+  `views/<pkg>` default, or a host-owned theme for it — is the host pocket's
+  **inbound** (`pockets/cms/inbound/theme`).
 - An in-memory or bespoke implementation of a pocket's repository ports is the
   host pocket's **outbound** (`pockets/cms/outbound/memstore`). A host memstore
   keeps its zero-infra proof role (`pockets/README.md` §2); only its placement

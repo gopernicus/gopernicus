@@ -7,6 +7,7 @@ import (
 
 	"github.com/gopernicus/gopernicus/pockets/cms"
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/content"
+	"github.com/gopernicus/gopernicus/pockets/cms/domain/content/richtext"
 	"github.com/gopernicus/gopernicus/sdk/pkg/web"
 )
 
@@ -54,11 +55,13 @@ func (p productRenderer) Render(_ context.Context, w io.Writer) error {
 		Title    string
 		Subtitle string
 		Price    float64
-		Body     string
+		Body     template.HTML
 	}{
 		Title:    p.e.Title,
 		Subtitle: p.e.Fields.String("subtitle"),
 		Price:    p.e.Fields.Float("price"),
-		Body:     p.e.Body,
+		// The body is a rich-text document; richtext renders it escaped by
+		// construction, so it is safe to hand html/template as HTML.
+		Body: template.HTML(richtext.RenderString(p.e.Body, richtext.HTMLOptions{})),
 	})
 }

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/gopernicus/gopernicus/sdk"
 	"github.com/gopernicus/gopernicus/sdk/pkg/web"
@@ -34,23 +33,29 @@ type TemplateBinding struct {
 // with NewRegistry, populate it during pocket/host registration, then treat it
 // as read-only while serving.
 type Registry struct {
-	types     map[string]ContentType
-	order     []string // registration order, for stable Types()
-	templates map[string]TemplateFunc
+	types      map[string]ContentType
+	order      []string // registration order, for stable Types()
+	templates  map[string]TemplateFunc
+	blocks     map[string]BlockDef
+	blockOrder []string // registration order, for stable Blocks()
+	kinds      map[FieldKind]FieldKindDef
+	kindOrder  []FieldKind
 }
 
-// NewRegistry returns an empty Registry.
+// NewRegistry returns an empty Registry (the core field kinds are built in).
 func NewRegistry() *Registry {
 	return &Registry{
 		types:     make(map[string]ContentType),
 		templates: make(map[string]TemplateFunc),
+		blocks:    make(map[string]BlockDef),
+		kinds:     make(map[FieldKind]FieldKindDef),
 	}
 }
 
 // Register adds a content type. It validates the type and rejects a duplicate
 // slug. Registration order is preserved for Types().
 func (r *Registry) Register(ct ContentType) error {
-	if err := validateType(ct); err != nil {
+	if err := r.validateType(ct); err != nil {
 		return err
 	}
 	if _, dup := r.types[ct.Slug]; dup {
@@ -58,6 +63,105 @@ func (r *Registry) Register(ct ContentType) error {
 	}
 	r.types[ct.Slug] = ct
 	r.order = append(r.order, ct.Slug)
+	return nil
+}
+
+// RegisterKind adds a field kind beyond the core set. Its name must be
+// namespaced ("plugin/name"), unique, and come with a Validate func. Register a
+// kind before any type or block that uses it.
+func (r *Registry) RegisterKind(k FieldKindDef) error {
+	name := string(k.Name)
+	if !validName(name) || !strings.Contains(name, "/") {
+		return fmt.Errorf("field kind %q must be a namespaced name like \"plugin/kind\": %w", name, sdk.ErrInvalidInput)
+	}
+	if k.Validate == nil {
+		return fmt.Errorf("field kind %q needs a Validate func: %w", name, sdk.ErrInvalidInput)
+	}
+	if _, dup := r.kinds[k.Name]; dup {
+		return fmt.Errorf("field kind %q already registered: %w", name, sdk.ErrAlreadyExists)
+	}
+	r.kinds[k.Name] = k
+	r.kindOrder = append(r.kindOrder, k.Name)
+	return nil
+}
+
+// Kinds returns the registered (non-core) field kinds in registration order.
+func (r *Registry) Kinds() []FieldKindDef {
+	out := make([]FieldKindDef, 0, len(r.kindOrder))
+	for _, k := range r.kindOrder {
+		out = append(out, r.kinds[k])
+	}
+	return out
+}
+
+// RegisterBlock adds a block type. Its fields are validated like a content
+// type's; references to other block types are checked by Check.
+func (r *Registry) RegisterBlock(b BlockDef) error {
+	if !validName(b.Type) {
+		return fmt.Errorf("block type %q must be lowercase letters, digits, - or _, optionally \"plugin/name\": %w", b.Type, sdk.ErrInvalidInput)
+	}
+	if _, dup := r.blocks[b.Type]; dup {
+		return fmt.Errorf("block type %q already registered: %w", b.Type, sdk.ErrAlreadyExists)
+	}
+	if err := r.validateFieldDefs("block "+strconv.Quote(b.Type), b.Fields); err != nil {
+		return err
+	}
+	r.blocks[b.Type] = b
+	r.blockOrder = append(r.blockOrder, b.Type)
+	return nil
+}
+
+// Block returns the registered block type and whether it was found.
+func (r *Registry) Block(typ string) (BlockDef, bool) {
+	b, ok := r.blocks[typ]
+	return b, ok
+}
+
+// Blocks returns the registered block types in registration order.
+func (r *Registry) Blocks() []BlockDef {
+	out := make([]BlockDef, 0, len(r.blockOrder))
+	for _, t := range r.blockOrder {
+		out = append(out, r.blocks[t])
+	}
+	return out
+}
+
+// Check verifies cross-references once registration is complete: every block
+// type a blocks field allows is registered, and a blocks field that allows every
+// block has at least one to allow. cms.Register calls it after all types and
+// blocks are in; a failure means the wiring is wrong, so it is a boot error.
+func (r *Registry) Check() error {
+	for _, slug := range r.order {
+		if err := r.checkRefs("content type "+strconv.Quote(slug), r.types[slug].Fields); err != nil {
+			return err
+		}
+	}
+	for _, typ := range r.blockOrder {
+		if err := r.checkRefs("block "+strconv.Quote(typ), r.blocks[typ].Fields); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *Registry) checkRefs(owner string, defs []FieldDef) error {
+	for _, f := range defs {
+		switch f.Kind {
+		case KindBlocks:
+			if len(f.Blocks) == 0 && len(r.blocks) == 0 {
+				return fmt.Errorf("%s blocks field %q allows every block, but no block types are registered: %w", owner, f.Key, sdk.ErrInvalidInput)
+			}
+			for _, t := range f.Blocks {
+				if _, ok := r.blocks[t]; !ok {
+					return fmt.Errorf("%s blocks field %q allows unregistered block type %q: %w", owner, f.Key, t, sdk.ErrInvalidInput)
+				}
+			}
+		case KindList:
+			if err := r.checkRefs(owner+" list "+strconv.Quote(f.Key), f.Fields); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
@@ -110,67 +214,4 @@ func (r *Registry) Render(e Entry) (web.Renderer, bool) {
 		}
 	}
 	return nil, false
-}
-
-// ValidateFields checks a custom-field bag against the type's FieldDefs and
-// returns a normalized copy: every value tagged with its declared kind and
-// coerced/trimmed to canonical form. It enforces required fields and per-kind
-// parseability (number, bool, date). Relation/image existence is NOT checked
-// here — that needs the store and is verified by the service. Unknown keys and
-// invalid values wrap sdk.ErrInvalidInput.
-func (r *Registry) ValidateFields(typeSlug string, in Fields) (Fields, error) {
-	ct, ok := r.types[typeSlug]
-	if !ok {
-		return nil, fmt.Errorf("content type %q not registered: %w", typeSlug, sdk.ErrNotFound)
-	}
-
-	for key := range in {
-		if _, declared := ct.Field(key); !declared {
-			return nil, fmt.Errorf("content type %q has no field %q: %w", typeSlug, key, sdk.ErrInvalidInput)
-		}
-	}
-
-	out := make(Fields, len(ct.Fields))
-	for _, def := range ct.Fields {
-		raw := strings.TrimSpace(in[def.Key].Raw)
-		if raw == "" {
-			if def.Required {
-				return nil, fmt.Errorf("field %q is required: %w", def.Key, sdk.ErrInvalidInput)
-			}
-			continue
-		}
-		norm, err := coerce(def, raw)
-		if err != nil {
-			return nil, err
-		}
-		out[def.Key] = Value{Kind: def.Kind, Raw: norm}
-	}
-	return out, nil
-}
-
-// coerce validates raw against def.Kind and returns its canonical stored form.
-func coerce(def FieldDef, raw string) (string, error) {
-	switch def.Kind {
-	case KindNumber:
-		if _, err := strconv.ParseFloat(raw, 64); err != nil {
-			return "", fmt.Errorf("field %q must be a number: %w", def.Key, sdk.ErrInvalidInput)
-		}
-	case KindBool:
-		switch raw {
-		case "true", "false":
-		default:
-			return "", fmt.Errorf("field %q must be true or false: %w", def.Key, sdk.ErrInvalidInput)
-		}
-	case KindDate:
-		t, err := time.Parse(time.RFC3339, raw)
-		if err != nil {
-			return "", fmt.Errorf("field %q must be an RFC3339 date: %w", def.Key, sdk.ErrInvalidInput)
-		}
-		return t.UTC().Format(time.RFC3339), nil
-	case KindText, KindRichText, KindImage, KindRelation:
-		// stored as-is (asset ID / entry ID / text)
-	default:
-		return "", fmt.Errorf("field %q has invalid kind %q: %w", def.Key, def.Kind, sdk.ErrInvalidInput)
-	}
-	return raw, nil
 }

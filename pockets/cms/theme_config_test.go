@@ -1,0 +1,128 @@
+package cms
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/gopernicus/gopernicus/pockets"
+	"github.com/gopernicus/gopernicus/pockets/cms/domain/content"
+	"github.com/gopernicus/gopernicus/sdk"
+	"github.com/gopernicus/gopernicus/sdk/pkg/web"
+)
+
+// checkTheme records the schema it was checked against and can refuse it.
+type checkTheme struct {
+	got *ThemeSchema
+	err error
+}
+
+func (t checkTheme) Check(s ThemeSchema) error { *t.got = s; return t.err }
+func (checkTheme) Render(Page) web.Renderer    { return nil }
+
+var heroBlock = content.BlockDef{Type: "acme/hero", Fields: []content.FieldDef{{Key: "heading", Kind: content.KindText}}}
+
+func TestRegister_ThemeCheckedAgainstTypesAndBlocks(t *testing.T) {
+	var got ThemeSchema
+	landing := content.ContentType{Slug: "landing", Singular: "Landing", Plural: "Landings", Routable: true,
+		Fields: []content.FieldDef{{Key: "layout", Kind: content.KindBlocks, Blocks: []string{"acme/hero"}}}}
+	err := Register(pockets.Mount{Router: newRecordingRegistrar()}, Repositories{}, Config{
+		Theme: checkTheme{got: &got}, Types: []content.ContentType{landing}, Blocks: []content.BlockDef{heroBlock},
+	})
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	var slugs []string
+	for _, ct := range got.Types {
+		slugs = append(slugs, ct.Slug)
+	}
+	if !slices.Equal(slugs, []string{"article", "page", "landing"}) || len(got.Blocks) != 1 || got.Blocks[0].Type != "acme/hero" {
+		t.Errorf("theme checked against types %q blocks %+v", slugs, got.Blocks)
+	}
+}
+
+func TestRegister_ThemeRefusalFailsRegister(t *testing.T) {
+	var got ThemeSchema
+	refusal := errors.New("block acme/hero has no template")
+	err := Register(pockets.Mount{Router: newRecordingRegistrar()}, Repositories{}, Config{Theme: checkTheme{got: &got, err: refusal}})
+	if !errors.Is(err, refusal) || !strings.Contains(err.Error(), "Config.Theme") {
+		t.Fatalf("Register = %v, want the theme's refusal", err)
+	}
+}
+
+func TestRegister_SettingsTypeMustBeASingleton(t *testing.T) {
+	var got ThemeSchema
+	settings := content.ContentType{Slug: "settings", Singular: "Settings", Plural: "Settings", Singleton: true}
+	ok := Register(pockets.Mount{Router: newRecordingRegistrar()}, Repositories{}, Config{
+		Theme: checkTheme{got: &got}, Types: []content.ContentType{settings}, SettingsType: "settings"})
+	if ok != nil {
+		t.Fatalf("Register with a singleton SettingsType: %v", ok)
+	}
+	for _, name := range []string{"page", "nope"} {
+		err := Register(pockets.Mount{Router: newRecordingRegistrar()}, Repositories{}, Config{
+			Theme: checkTheme{got: &got}, SettingsType: name})
+		if !errors.Is(err, sdk.ErrInvalidInput) {
+			t.Errorf("SettingsType %q: Register = %v, want ErrInvalidInput", name, err)
+		}
+	}
+}
+
+// adminAPIRoutes is the admin JSON API's route set.
+var adminAPIRoutes = []string{
+	"GET /admin/api/schema",
+	"GET /admin/api/entries",
+	"POST /admin/api/entries",
+	"GET /admin/api/entries/{id}",
+	"PUT /admin/api/entries/{id}",
+	"DELETE /admin/api/entries/{id}",
+	"POST /admin/api/entries/{id}/publish",
+	"POST /admin/api/entries/{id}/unpublish",
+	"GET /admin/api/singletons/{type}",
+	"PUT /admin/api/singletons/{type}",
+	"GET /admin/api/terms",
+	"POST /admin/api/terms",
+	"GET /admin/api/terms/{id}",
+	"PUT /admin/api/terms/{id}",
+	"DELETE /admin/api/terms/{id}",
+	"GET /admin/api/menus",
+	"POST /admin/api/menus",
+	"GET /admin/api/menus/{id}",
+	"PUT /admin/api/menus/{id}",
+	"DELETE /admin/api/menus/{id}",
+	"POST /admin/api/menus/{id}/items",
+	"PUT /admin/api/menu-items/{id}",
+	"DELETE /admin/api/menu-items/{id}",
+	"GET /admin/api/media",
+	"POST /admin/api/media",
+	"GET /admin/api/media/{id}",
+	"PUT /admin/api/media/{id}",
+	"DELETE /admin/api/media/{id}",
+	"GET /admin/api/inquiries",
+}
+
+// TestRegister_ThemeWithoutViewsMountsThePublicSite: Theme alone mounts the
+// public site; with the admin enabled it adds the admin JSON API and no HTML
+// admin.
+func TestRegister_ThemeWithoutViewsMountsThePublicSite(t *testing.T) {
+	public := slices.DeleteFunc(slices.Clone(publicRouteSet), func(r string) bool { return r == "GET /menu/{slug}" })
+	for _, tc := range []struct {
+		name string
+		cfg  Config
+		want []string
+	}{
+		{"admin disabled", Config{}, public},
+		{"admin acknowledged", Config{AdminUngatedAcknowledged: true}, append(slices.Clone(public), adminAPIRoutes...)},
+	} {
+		var got ThemeSchema
+		rec := newRecordingRegistrar()
+		tc.cfg.Theme = checkTheme{got: &got}
+		if err := Register(pockets.Mount{Router: rec}, Repositories{}, tc.cfg); err != nil {
+			t.Fatalf("%s: Register: %v", tc.name, err)
+		}
+		slices.Sort(tc.want)
+		if got := rec.sorted(); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: routes = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

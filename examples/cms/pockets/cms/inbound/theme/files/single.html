@@ -1,0 +1,10 @@
+{{define "content"}}
+<article class="entry">
+  <header>
+    <h1>{{.Entry.Title}}</h1>
+    {{if not .Type.Hierarchical}}<p class="meta"><time datetime="{{.Entry.CreatedAt.Format "2006-01-02"}}">{{.Entry.CreatedAt.Format "January 2, 2006"}}</time></p>{{end}}
+  </header>
+  <div class="prose">{{.RichText .Entry.Body}}</div>
+  {{template "entry-blocks" .}}
+</article>
+{{end}}

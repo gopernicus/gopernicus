@@ -33,6 +33,11 @@ type EntryRepository interface {
 	// IDs — or sdk.ErrNotFound.
 	Get(ctx context.Context, id string) (Entry, error)
 
+	// GetMany returns the entries with the given ids — spine and custom
+	// fields, without term IDs — keyed by id. Absent ids are left out (never
+	// an error); an empty ids returns an empty map.
+	GetMany(ctx context.Context, ids []string) (map[string]Entry, error)
+
 	// GetBySlug returns the entry of type typ with the given slug, or
 	// sdk.ErrNotFound.
 	GetBySlug(ctx context.Context, typ, slug string) (Entry, error)

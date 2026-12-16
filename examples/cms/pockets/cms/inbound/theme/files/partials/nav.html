@@ -1,0 +1,8 @@
+{{/* The primary navigation: the "main" menu's top-level items. One <nav>
+landmark at every width; the list wraps on narrow screens (no script). */}}
+{{define "nav"}}{{with .Menu "main"}}<nav class="site-nav" aria-label="Primary">
+  <ul>
+    {{range .}}<li><a href="{{.URL}}"{{if $.Current .URL}} aria-current="page"{{end}}>{{.Label}}</a></li>
+    {{end}}
+  </ul>
+</nav>{{end}}{{end}}

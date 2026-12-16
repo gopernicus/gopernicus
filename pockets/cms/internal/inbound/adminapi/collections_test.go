@@ -1,0 +1,520 @@
+package adminapi
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gopernicus/gopernicus/pockets/cms/domain/media"
+	"github.com/gopernicus/gopernicus/pockets/cms/domain/menus"
+	"github.com/gopernicus/gopernicus/pockets/cms/domain/messaging"
+	"github.com/gopernicus/gopernicus/pockets/cms/domain/taxonomy"
+	"github.com/gopernicus/gopernicus/sdk"
+	"github.com/gopernicus/gopernicus/sdk/capabilities/cacher"
+)
+
+// pngBytes is the start of a PNG file: enough for content sniffing.
+var pngBytes = []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00")
+
+// fakes implements the term, menu, media and inquiry services in memory.
+type fakes struct {
+	mu        sync.Mutex
+	n         int
+	terms     map[string]taxonomy.Term
+	menus     map[string]menus.Menu
+	items     map[string]menus.MenuItem
+	assets    map[string]media.Asset
+	uploaded  string // the content type the last Upload received
+	inquiries []messaging.Inquiry
+}
+
+func newFakes() *fakes {
+	return &fakes{
+		terms: map[string]taxonomy.Term{}, menus: map[string]menus.Menu{},
+		items: map[string]menus.MenuItem{}, assets: map[string]media.Asset{},
+		inquiries: []messaging.Inquiry{{ID: "q1", Name: "Ada", Email: "ada@example.org", Message: "Hello"}},
+	}
+}
+
+func (f *fakes) id(prefix string) string { f.n++; return fmt.Sprintf("%s%d", prefix, f.n) }
+
+func (f *fakes) CreateTerm(_ context.Context, kind taxonomy.Kind, name, parentID string) (taxonomy.Term, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if name == "" {
+		return taxonomy.Term{}, fmt.Errorf("term name is required: %w", sdk.ErrInvalidInput)
+	}
+	t := taxonomy.Term{ID: f.id("t"), Kind: kind, Name: name, Slug: strings.ToLower(name), ParentID: parentID}
+	f.terms[t.ID] = t
+	return t, nil
+}
+
+func (f *fakes) GetTerm(_ context.Context, id string) (taxonomy.Term, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t, ok := f.terms[id]
+	if !ok {
+		return taxonomy.Term{}, sdk.ErrNotFound
+	}
+	return t, nil
+}
+
+func (f *fakes) ListTerms(_ context.Context, kind taxonomy.Kind) ([]taxonomy.Term, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []taxonomy.Term
+	for _, t := range f.terms {
+		if t.Kind == kind {
+			out = append(out, t)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakes) EditTerm(_ context.Context, id, name, parentID string) (taxonomy.Term, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t, ok := f.terms[id]
+	if !ok {
+		return taxonomy.Term{}, sdk.ErrNotFound
+	}
+	t.Name, t.ParentID = name, parentID
+	f.terms[id] = t
+	return t, nil
+}
+
+func (f *fakes) DeleteTerm(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.terms[id]; !ok {
+		return sdk.ErrNotFound
+	}
+	delete(f.terms, id)
+	return nil
+}
+
+func (f *fakes) CreateMenu(_ context.Context, name string) (menus.Menu, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	m := menus.Menu{ID: f.id("m"), Name: name, Slug: strings.ToLower(name)}
+	f.menus[m.ID] = m
+	return m, nil
+}
+
+func (f *fakes) GetMenu(_ context.Context, id string) (menus.Menu, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	m, ok := f.menus[id]
+	if !ok {
+		return menus.Menu{}, sdk.ErrNotFound
+	}
+	return m, nil
+}
+
+func (f *fakes) ListMenus(context.Context) ([]menus.Menu, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []menus.Menu
+	for _, m := range f.menus {
+		out = append(out, m)
+	}
+	return out, nil
+}
+
+func (f *fakes) RenameMenu(_ context.Context, id, name string) (menus.Menu, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	m, ok := f.menus[id]
+	if !ok {
+		return menus.Menu{}, sdk.ErrNotFound
+	}
+	if strings.TrimSpace(name) == "" {
+		return menus.Menu{}, fmt.Errorf("menu name is required: %w", sdk.ErrInvalidInput)
+	}
+	m.Name = name
+	f.menus[id] = m
+	return m, nil
+}
+
+func (f *fakes) DeleteMenu(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.menus[id]; !ok {
+		return sdk.ErrNotFound
+	}
+	delete(f.menus, id)
+	return nil
+}
+
+func (f *fakes) Items(_ context.Context, menuID string) ([]menus.MenuItem, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []menus.MenuItem
+	for _, it := range f.items {
+		if it.MenuID == menuID {
+			out = append(out, it)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakes) AddMenuItem(_ context.Context, menuID, label, url, parentID string, position int) (menus.MenuItem, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.menus[menuID]; !ok {
+		return menus.MenuItem{}, sdk.ErrNotFound
+	}
+	it := menus.MenuItem{ID: f.id("i"), MenuID: menuID, Label: label, URL: url, ParentID: parentID, Position: position}
+	f.items[it.ID] = it
+	return it, nil
+}
+
+func (f *fakes) GetMenuItem(_ context.Context, id string) (menus.MenuItem, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	it, ok := f.items[id]
+	if !ok {
+		return menus.MenuItem{}, sdk.ErrNotFound
+	}
+	return it, nil
+}
+
+func (f *fakes) EditMenuItem(_ context.Context, id, label, url, parentID string, position int) (menus.MenuItem, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	it, ok := f.items[id]
+	if !ok {
+		return menus.MenuItem{}, sdk.ErrNotFound
+	}
+	it.Label, it.URL, it.ParentID, it.Position = label, url, parentID, position
+	f.items[id] = it
+	return it, nil
+}
+
+func (f *fakes) RemoveMenuItem(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.items[id]; !ok {
+		return sdk.ErrNotFound
+	}
+	delete(f.items, id)
+	return nil
+}
+
+func (f *fakes) Upload(_ context.Context, filename, contentType string, size int64, r io.Reader) (media.Asset, error) {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return media.Asset{}, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.uploaded = contentType
+	if contentType != "image/png" {
+		return media.Asset{}, fmt.Errorf("media type %q is not allowed: %w", contentType, sdk.ErrInvalidInput)
+	}
+	a := media.Asset{ID: f.id("a"), Filename: filename, ContentType: contentType, Size: int64(len(data)), CreatedAt: time.Now()}
+	f.assets[a.ID] = a
+	return a, nil
+}
+
+func (f *fakes) GetAsset(_ context.Context, id string) (media.Asset, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	a, ok := f.assets[id]
+	if !ok {
+		return media.Asset{}, sdk.ErrNotFound
+	}
+	return a, nil
+}
+
+func (f *fakes) ListAssets(context.Context) ([]media.Asset, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []media.Asset
+	for _, a := range f.assets {
+		out = append(out, a)
+	}
+	return out, nil
+}
+
+func (f *fakes) UpdateAlt(_ context.Context, id, alt string) (media.Asset, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	a, ok := f.assets[id]
+	if !ok {
+		return media.Asset{}, sdk.ErrNotFound
+	}
+	a.Alt = alt
+	f.assets[id] = a
+	return a, nil
+}
+
+func (f *fakes) DeleteAsset(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.assets[id]; !ok {
+		return sdk.ErrNotFound
+	}
+	delete(f.assets, id)
+	return nil
+}
+
+func (f *fakes) ListInquiries(context.Context) ([]messaging.Inquiry, error) {
+	return f.inquiries, nil
+}
+
+// upload posts a multipart upload of data, declaring clientType for the part.
+func upload(t *testing.T, h http.Handler, filename, clientType string, data []byte) *httptest.ResponseRecorder {
+	t.Helper()
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	hdr := make(map[string][]string)
+	hdr["Content-Disposition"] = []string{fmt.Sprintf(`form-data; name="file"; filename=%q`, filename)}
+	hdr["Content-Type"] = []string{clientType}
+	part, err := mw.CreatePart(hdr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = part.Write(data)
+	_ = mw.Close()
+	req := httptest.NewRequest("POST", Prefix+"/media", &body)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestSingletons(t *testing.T) {
+	h := newAPI(t)
+	if code := call(t, h, "GET", Prefix+"/singletons/settings", "", nil); code != http.StatusNotFound {
+		t.Fatalf("GET before first save = %d, want 404", code)
+	}
+	var first, second, got entryJSON
+	if code := call(t, h, "PUT", Prefix+"/singletons/settings", `{"fields":{"tagline":"Neighbours first"}}`, &first); code != http.StatusCreated {
+		t.Fatalf("first PUT = %d (%+v)", code, first)
+	}
+	if first.Title != "Settings" || first.Slug != "settings" || string(first.Fields["tagline"]) != `"Neighbours first"` {
+		t.Errorf("first = %+v", first)
+	}
+	if code := call(t, h, "PUT", Prefix+"/singletons/settings", `{"fields":{"tagline":"Everyone eats"}}`, &second); code != http.StatusOK || second.ID != first.ID {
+		t.Fatalf("second PUT = %d id %q, want 200 on the same entry %q", code, second.ID, first.ID)
+	}
+	if code := call(t, h, "GET", Prefix+"/singletons/settings", "", &got); code != http.StatusOK || string(got.Fields["tagline"]) != `"Everyone eats"` {
+		t.Fatalf("GET = %d %+v", code, got)
+	}
+	for _, path := range []string{"/singletons/article", "/singletons/nope"} {
+		if code := call(t, h, "PUT", Prefix+path, `{}`, nil); code != http.StatusNotFound {
+			t.Errorf("PUT %s = %d, want 404", path, code)
+		}
+	}
+	if code := call(t, h, "PUT", Prefix+"/singletons/settings", `{"type":"article"}`, nil); code != http.StatusBadRequest {
+		t.Errorf("PUT with a mismatched type = %d, want 400", code)
+	}
+}
+
+func TestTerms(t *testing.T) {
+	h := newAPI(t)
+	var term termJSON
+	if code := call(t, h, "POST", Prefix+"/terms", `{"kind":"category","name":"News"}`, &term); code != http.StatusCreated || term.Kind != "category" {
+		t.Fatalf("create = %d %+v", code, term)
+	}
+	var page itemsJSON[termJSON]
+	if code := call(t, h, "GET", Prefix+"/terms?kind=category", "", &page); code != http.StatusOK || len(page.Items) != 1 {
+		t.Fatalf("list = %d %+v", code, page)
+	}
+	if code := call(t, h, "GET", Prefix+"/terms?kind=tag", "", &page); code != http.StatusOK || page.Items == nil || len(page.Items) != 0 {
+		t.Fatalf("empty list = %d %+v (want [] not null)", code, page)
+	}
+	if code := call(t, h, "PUT", Prefix+"/terms/"+term.ID, `{"name":"Updates"}`, &term); code != http.StatusOK || term.Name != "Updates" {
+		t.Fatalf("update = %d %+v", code, term)
+	}
+	var e struct{ Message string }
+	if code := call(t, h, "POST", Prefix+"/terms", `{"kind":"category","name":""}`, &e); code != http.StatusBadRequest || e.Message != "term name is required" {
+		t.Errorf("blank name = %d %q", code, e.Message)
+	}
+	for _, path := range []string{"/terms", "/terms?kind=label"} {
+		if code := call(t, h, "GET", Prefix+path, "", nil); code != http.StatusBadRequest {
+			t.Errorf("GET %s = %d, want 400", path, code)
+		}
+	}
+	if code := call(t, h, "POST", Prefix+"/terms", `{"kind":"label","name":"x"}`, nil); code != http.StatusBadRequest {
+		t.Errorf("bad kind = %d, want 400", code)
+	}
+	if code := call(t, h, "DELETE", Prefix+"/terms/"+term.ID, "", nil); code != http.StatusNoContent {
+		t.Fatalf("delete = %d", code)
+	}
+	if code := call(t, h, "GET", Prefix+"/terms/"+term.ID, "", nil); code != http.StatusNotFound {
+		t.Fatalf("get after delete = %d", code)
+	}
+}
+
+func TestMenus(t *testing.T) {
+	h := newAPI(t)
+	var m menuJSON
+	if code := call(t, h, "POST", Prefix+"/menus", `{"name":"Main"}`, &m); code != http.StatusCreated {
+		t.Fatalf("create = %d", code)
+	}
+	var got menuDetailJSON
+	if code := call(t, h, "GET", Prefix+"/menus/"+m.ID, "", &got); code != http.StatusOK || got.Items == nil || len(got.Items) != 0 {
+		t.Fatalf("empty menu = %d %+v (want items [])", code, got)
+	}
+	var it menuItemJSON
+	if code := call(t, h, "POST", Prefix+"/menus/"+m.ID+"/items", `{"label":"About","url":"/about","position":1}`, &it); code != http.StatusCreated || it.MenuID != m.ID {
+		t.Fatalf("add item = %d %+v", code, it)
+	}
+	if code := call(t, h, "PUT", Prefix+"/menu-items/"+it.ID, `{"label":"About us","url":"/about","position":2}`, &it); code != http.StatusOK || it.Label != "About us" || it.Position != 2 {
+		t.Fatalf("update item = %d %+v", code, it)
+	}
+	if code := call(t, h, "GET", Prefix+"/menus/"+m.ID, "", &got); code != http.StatusOK || len(got.Items) != 1 || got.Items[0].Label != "About us" {
+		t.Fatalf("menu with item = %d %+v", code, got)
+	}
+	var all itemsJSON[menuJSON]
+	if code := call(t, h, "GET", Prefix+"/menus", "", &all); code != http.StatusOK || len(all.Items) != 1 || all.Items[0].ID != m.ID {
+		t.Fatalf("list = %d %+v", code, all)
+	}
+	if code := call(t, h, "POST", Prefix+"/menus/missing/items", `{"label":"x","url":"/x"}`, nil); code != http.StatusNotFound {
+		t.Errorf("item on a missing menu = %d, want 404", code)
+	}
+	if code := call(t, h, "DELETE", Prefix+"/menu-items/"+it.ID, "", nil); code != http.StatusNoContent {
+		t.Fatalf("delete item = %d", code)
+	}
+	var renamed menuJSON
+	if code := call(t, h, "PUT", Prefix+"/menus/"+m.ID, `{"name":"Main navigation"}`, &renamed); code != http.StatusOK || renamed.Name != "Main navigation" || renamed.Slug != m.Slug {
+		t.Fatalf("rename = %d %+v", code, renamed)
+	}
+	if code := call(t, h, "PUT", Prefix+"/menus/"+m.ID, `{"name":" "}`, nil); code != http.StatusBadRequest {
+		t.Errorf("blank rename = %d, want 400", code)
+	}
+	if code := call(t, h, "DELETE", Prefix+"/menus/"+m.ID, "", nil); code != http.StatusNoContent {
+		t.Fatalf("delete menu = %d", code)
+	}
+	if code := call(t, h, "GET", Prefix+"/menus/"+m.ID, "", nil); code != http.StatusNotFound {
+		t.Fatalf("get deleted menu = %d", code)
+	}
+}
+
+func TestMedia(t *testing.T) {
+	h, f := buildAPI(t, nil, nil)
+	rec := upload(t, h, "logo.png", "text/plain", pngBytes)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("upload = %d %s", rec.Code, rec.Body.String())
+	}
+	if f.uploaded != "image/png" {
+		t.Errorf("service got content type %q, want the sniffed image/png (not the client's text/plain)", f.uploaded)
+	}
+	var a assetJSON
+	if code := call(t, h, "GET", Prefix+"/media/a1", "", &a); code != http.StatusOK || a.URL != "/media/a1/file" || a.Size != int64(len(pngBytes)) {
+		t.Fatalf("get = %d %+v", code, a)
+	}
+
+	if rec := upload(t, h, "notes.txt", "image/png", []byte("plain words")); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "text/plain") {
+		t.Errorf("disallowed upload = %d %s, want 400 naming the sniffed type", rec.Code, rec.Body.String())
+	}
+	if code := call(t, h, "POST", Prefix+"/media", `{}`, nil); code != http.StatusUnsupportedMediaType {
+		t.Errorf("JSON upload = %d, want 415", code)
+	}
+	req := httptest.NewRequest("POST", Prefix+"/entries", strings.NewReader("--x--"))
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.Header.Set("Content-Type", "multipart/form-data; boundary=x")
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusUnsupportedMediaType {
+		t.Errorf("multipart to a JSON route = %d, want 415", rr.Code)
+	}
+	cross := httptest.NewRequest("POST", Prefix+"/media", strings.NewReader(""))
+	cross.Header.Set("Sec-Fetch-Site", "cross-site")
+	cross.Header.Set("Content-Type", "multipart/form-data; boundary=x")
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, cross)
+	if rr.Code != http.StatusForbidden {
+		t.Errorf("cross-site upload = %d, want 403", rr.Code)
+	}
+
+	if code := call(t, h, "PUT", Prefix+"/media/a1", `{"alt":"Our logo"}`, &a); code != http.StatusOK || a.Alt != "Our logo" {
+		t.Fatalf("update alt = %d %+v", code, a)
+	}
+	if code := call(t, h, "PUT", Prefix+"/media/missing", `{"alt":"x"}`, nil); code != http.StatusNotFound {
+		t.Errorf("update missing = %d, want 404", code)
+	}
+
+	var page itemsJSON[assetJSON]
+	if code := call(t, h, "GET", Prefix+"/media", "", &page); code != http.StatusOK || len(page.Items) != 1 {
+		t.Fatalf("list = %d %+v", code, page)
+	}
+	if code := call(t, h, "DELETE", Prefix+"/media/a1", "", nil); code != http.StatusNoContent {
+		t.Fatalf("delete = %d", code)
+	}
+}
+
+func TestInquiries(t *testing.T) {
+	var page itemsJSON[inquiryJSON]
+	if code := call(t, newAPI(t), "GET", Prefix+"/inquiries", "", &page); code != http.StatusOK || len(page.Items) != 1 || page.Items[0].Email != "ada@example.org" {
+		t.Fatalf("list = %d %+v", code, page)
+	}
+}
+
+func TestPurgeOnSuccessfulWrite(t *testing.T) {
+	ctx := context.Background()
+	cache := cacher.NewMemory()
+	h, _ := buildAPI(t, cache, nil)
+	seed := func() {
+		t.Helper()
+		for _, k := range []string{"page:v2:home", "app:data"} {
+			if err := cache.Set(ctx, k, []byte("x"), time.Hour); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	present := func(k string) bool {
+		_, ok, _ := cache.Get(ctx, k)
+		return ok
+	}
+
+	seed()
+	call(t, h, "GET", Prefix+"/schema", "", nil)
+	if !present("page:v2:home") {
+		t.Error("a read purged the page cache")
+	}
+	call(t, h, "POST", Prefix+"/terms", `{"kind":"tag","name":""}`, nil)
+	if !present("page:v2:home") {
+		t.Error("a refused write purged the page cache")
+	}
+	if code := call(t, h, "POST", Prefix+"/menus", `{"name":"Main"}`, nil); code != http.StatusCreated {
+		t.Fatalf("create menu = %d", code)
+	}
+	if present("page:v2:home") {
+		t.Error("a successful write left a cached page")
+	}
+	if !present("app:data") {
+		t.Error("the purge deleted a key outside the page cache")
+	}
+
+	seed()
+	if rec := upload(t, h, "logo.png", "image/png", pngBytes); rec.Code != http.StatusCreated {
+		t.Fatalf("upload = %d", rec.Code)
+	}
+	if present("page:v2:home") {
+		t.Error("a successful upload left a cached page")
+	}
+}
+
+// noPrefixCache is a Storer without DeletePrefix.
+type noPrefixCache struct{ cacher.Storer }
+
+func TestNoPurgeWithoutPrefixDelete(t *testing.T) {
+	if p := newPurger(noPrefixCache{cacher.NewMemory()}, nil); p != nil {
+		t.Error("newPurger accepted a cache that cannot delete by prefix")
+	}
+	if p := newPurger(nil, nil); p != nil {
+		t.Error("newPurger accepted a nil cache")
+	}
+}

@@ -8,6 +8,7 @@ import (
 
 	pgxdb "github.com/gopernicus/gopernicus/integrations/datastores/pgxdb"
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/media"
+	"github.com/gopernicus/gopernicus/sdk"
 )
 
 // AssetStore implements media.AssetRepository (metadata) over a PostgreSQL
@@ -28,7 +29,7 @@ func NewAssetStore(db *pgxdb.DB, opts ...Option) *AssetStore {
 // statement in this file goes through.
 func (s *AssetStore) table(name string) string { return s.schema.Table(name) }
 
-const assetColumns = "id, filename, content_type, size, storage_key, alt, created_at"
+const assetColumns = "id, filename, content_type, size, storage_key, alt, width, height, created_at"
 
 // assetRow is the store-local, db-tagged projection of an assets row.
 type assetRow struct {
@@ -38,6 +39,8 @@ type assetRow struct {
 	Size        int64     `db:"size"`
 	StorageKey  string    `db:"storage_key"`
 	Alt         string    `db:"alt"`
+	Width       int       `db:"width"`
+	Height      int       `db:"height"`
 	CreatedAt   time.Time `db:"created_at"`
 }
 
@@ -49,6 +52,8 @@ func (r assetRow) toDomain() media.Asset {
 		Size:        r.Size,
 		StorageKey:  r.StorageKey,
 		Alt:         r.Alt,
+		Width:       r.Width,
+		Height:      r.Height,
 		CreatedAt:   r.CreatedAt.UTC(),
 	}
 }
@@ -61,13 +66,15 @@ func (s *AssetStore) Create(ctx context.Context, a media.Asset) (media.Asset, er
 		"size":         a.Size,
 		"storage_key":  a.StorageKey,
 		"alt":          a.Alt,
+		"width":        a.Width,
+		"height":       a.Height,
 		"created_at":   a.CreatedAt.UTC(),
 	}
 	// Empty ID → the sdk.DatabaseID strategy (amended D10): omit the id
 	// column so the schema default generates the key, read back with RETURNING.
 	if a.ID == "" {
-		q := `INSERT INTO ` + s.table(assetsTable) + ` (filename, content_type, size, storage_key, alt, created_at)
-			VALUES (@filename, @content_type, @size, @storage_key, @alt, @created_at)
+		q := `INSERT INTO ` + s.table(assetsTable) + ` (filename, content_type, size, storage_key, alt, width, height, created_at)
+			VALUES (@filename, @content_type, @size, @storage_key, @alt, @width, @height, @created_at)
 			RETURNING id`
 		if err := s.db.QueryRow(ctx, q, args).Scan(&a.ID); err != nil {
 			return media.Asset{}, pgxdb.MapError(err)
@@ -75,7 +82,7 @@ func (s *AssetStore) Create(ctx context.Context, a media.Asset) (media.Asset, er
 		return a, nil
 	}
 	q := `INSERT INTO ` + s.table(assetsTable) + ` (` + assetColumns + `)
-		VALUES (@id, @filename, @content_type, @size, @storage_key, @alt, @created_at)`
+		VALUES (@id, @filename, @content_type, @size, @storage_key, @alt, @width, @height, @created_at)`
 	args["id"] = a.ID
 	if _, err := s.db.Exec(ctx, q, args); err != nil {
 		return media.Asset{}, err
@@ -109,6 +116,40 @@ func (s *AssetStore) List(ctx context.Context) ([]media.Asset, error) {
 		out = append(out, a.toDomain())
 	}
 	return out, nil
+}
+
+// GetMany returns the assets with the given ids, keyed by id.
+func (s *AssetStore) GetMany(ctx context.Context, ids []string) (map[string]media.Asset, error) {
+	out := map[string]media.Asset{}
+	ids = uniqueIDs(ids)
+	if len(ids) == 0 {
+		return out, nil
+	}
+	q := `SELECT ` + assetColumns + ` FROM ` + s.table(assetsTable) + ` WHERE id = ANY(@ids::text[])`
+	rows, err := s.db.Query(ctx, q, pgx.NamedArgs{"ids": ids})
+	if err != nil {
+		return nil, pgxdb.MapError(err)
+	}
+	assets, err := pgx.CollectRows(rows, pgx.RowToStructByName[assetRow])
+	if err != nil {
+		return nil, pgxdb.MapError(err)
+	}
+	for _, a := range assets {
+		out[a.ID] = a.toDomain()
+	}
+	return out, nil
+}
+
+// UpdateAlt sets an asset's alt text.
+func (s *AssetStore) UpdateAlt(ctx context.Context, id, alt string) (media.Asset, error) {
+	n, err := pgxdb.ExecAffecting(ctx, s.db, `UPDATE `+s.table(assetsTable)+` SET alt = @alt WHERE id = @id`, pgx.NamedArgs{"alt": alt, "id": id})
+	if err != nil {
+		return media.Asset{}, pgxdb.MapError(err)
+	}
+	if n == 0 {
+		return media.Asset{}, sdk.ErrNotFound
+	}
+	return s.Get(ctx, id)
 }
 
 // Delete removes asset metadata by id.

@@ -13,6 +13,12 @@ type AssetRepository interface {
 	Get(ctx context.Context, id string) (Asset, error)
 	// List returns all assets, newest first.
 	List(ctx context.Context) ([]Asset, error)
+	// GetMany returns the assets with the given ids, keyed by id. Absent ids
+	// are left out (never an error); an empty ids returns an empty map.
+	GetMany(ctx context.Context, ids []string) (map[string]Asset, error)
+	// UpdateAlt sets an asset's alt text and returns the asset, or
+	// sdk.ErrNotFound.
+	UpdateAlt(ctx context.Context, id, alt string) (Asset, error)
 	// Delete removes asset metadata by id.
 	Delete(ctx context.Context, id string) error
 }

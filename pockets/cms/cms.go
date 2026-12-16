@@ -22,6 +22,7 @@ import (
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/menus"
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/messaging"
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/taxonomy"
+	"github.com/gopernicus/gopernicus/pockets/cms/internal/inbound/adminapi"
 	inbound "github.com/gopernicus/gopernicus/pockets/cms/internal/inbound/cms"
 	"github.com/gopernicus/gopernicus/pockets/cms/internal/logic/entrysvc"
 	"github.com/gopernicus/gopernicus/pockets/cms/internal/logic/mediasvc"
@@ -90,6 +91,24 @@ type Config struct {
 	Types     []content.ContentType // host-registered custom types
 	Templates []TemplateBinding     // host (type,template) → render func
 	Cache     cacher.Storer         // nil → no public-page caching
+	// Kinds and Blocks register plugin field kinds and block types (namespaced
+	// names like "acme/hero" for plugins); they register before Types, which
+	// may then use them.
+	Kinds  []content.FieldKindDef
+	Blocks []content.BlockDef
+	// Theme renders the public site (pockets/cms/views/base is the default
+	// implementation). Nil falls back to Views' public methods. With a Theme
+	// and nil Views the public site mounts and no admin pages do.
+	Theme Theme
+	// SiteName and SiteURL describe the site to every public page; SiteURL is
+	// the absolute origin (e.g. https://example.org) used for canonical and
+	// og:image URLs, and "" leaves them out. (env: CMS_SITE_NAME, CMS_SITE_URL)
+	SiteName string `env:"CMS_SITE_NAME"`
+	SiteURL  string `env:"CMS_SITE_URL"`
+	// SettingsType names a registered singleton type whose entry every public
+	// page carries as Page.Settings (site-wide settings editable in the admin).
+	// "" for none.
+	SettingsType string
 	// PageCache controls public-page TTL, body limit and optional host scope.
 	// Zero config selects 60 seconds and 1 MiB; negative TTL disables caching.
 	PageCache cacher.PageConfig
@@ -109,6 +128,12 @@ type Config struct {
 	// on both sides. Nil or empty selects DefaultAllowedMediaTypes(); an upload
 	// outside the list answers 400 naming the allowed types; an entry
 	// mime.ParseMediaType rejects is refused (sdk.ErrInvalidInput).
+	//
+	// An image upload records its width and height, which themes emit on
+	// <img> so the browser reserves the space. PNG, JPEG and GIF are read
+	// out of the box; for WebP, the host adds a blank import of
+	// golang.org/x/image/webp to its main package (cms itself stays free
+	// of the dependency). An unread type uploads fine and records 0x0.
 	AllowedMediaTypes []string
 
 	// IDs is the app's entity-ID strategy, decided once at wiring (amended D9):
@@ -181,6 +206,16 @@ func Register(m pockets.Mount, repos Repositories, cfg Config) error {
 	if err := registerSeedTypes(registry); err != nil {
 		return err
 	}
+	for _, k := range cfg.Kinds {
+		if err := registry.RegisterKind(k); err != nil {
+			return err
+		}
+	}
+	for _, b := range cfg.Blocks {
+		if err := registry.RegisterBlock(b); err != nil {
+			return err
+		}
+	}
 	for _, ct := range cfg.Types {
 		if err := registry.Register(ct); err != nil {
 			return err
@@ -196,6 +231,20 @@ func Register(m pockets.Mount, repos Repositories, cfg Config) error {
 	for _, b := range cfg.Templates {
 		if err := registry.RegisterTemplate(b.Type, b.Template, b.Fn); err != nil {
 			return err
+		}
+	}
+	if err := registry.Check(); err != nil {
+		return err
+	}
+	if cfg.SettingsType != "" {
+		st, ok := registry.Type(cfg.SettingsType)
+		if !ok || !st.Singleton {
+			return fmt.Errorf("cms: Config.SettingsType %q is not a registered singleton type: %w", cfg.SettingsType, sdk.ErrInvalidInput)
+		}
+	}
+	if cfg.Theme != nil {
+		if err := cfg.Theme.Check(inbound.ThemeSchema{Types: registry.Types(), Blocks: registry.Blocks()}); err != nil {
+			return fmt.Errorf("cms: Config.Theme: %w", err)
 		}
 	}
 
@@ -217,13 +266,33 @@ func Register(m pockets.Mount, repos Repositories, cfg Config) error {
 		Media:          mediaSvc,
 		Contact:        contactSvc,
 		MaxUploadBytes: cfg.MaxUploadBytes,
+		Theme:          cfg.Theme,
+		Site:           inbound.SiteConfig{Name: cfg.SiteName, URL: cfg.SiteURL, SettingsType: cfg.SettingsType},
 	}, cfg.Views, cfg.Cache, cfg.PageCache, cfg.AdminMiddleware, gated || cfg.AdminUngatedAcknowledged)
 
-	// With nil Views no admin surface exists, so there is nothing to warn about.
-	if m.Logger != nil && cfg.Views != nil && !gated {
+	// The admin JSON API (the goth-free admin's server half) mounts whenever
+	// the admin is enabled, with or without Views.
+	if gated || cfg.AdminUngatedAcknowledged {
+		adminapi.Mount(m.Router, adminapi.Deps{
+			Registry:       registry,
+			Entries:        entrySvc,
+			Terms:          termSvc,
+			Menus:          menuSvc,
+			Media:          mediaSvc,
+			Inquiries:      contactSvc,
+			MaxUploadBytes: cfg.MaxUploadBytes,
+			PageCache:      cfg.Cache,
+			Logger:         m.Logger,
+		}, cfg.AdminMiddleware)
+	}
+
+	// An acknowledged ungated admin always mounts (the admin API needs no
+	// Views). With neither Views nor a gate, the not-mounted warning stays quiet: a
+	// theme-only or headless host has no admin to miss.
+	if m.Logger != nil && !gated {
 		if cfg.AdminUngatedAcknowledged {
 			m.Logger.Warn("cms: admin routes mounted UNGATED by Config.AdminUngatedAcknowledged — development only; production refuses it", "posture_waiver", "AdminUngatedAcknowledged")
-		} else {
+		} else if cfg.Views != nil {
 			m.Logger.Warn("cms: admin routes NOT mounted (404/405): Config.AdminMiddleware is empty (deny-by-absence) — pass a gate that authorizes, or set Config.AdminUngatedAcknowledged for a development demo", "admin_mounted", false)
 		}
 	}

@@ -1,0 +1,5 @@
+{{/* Renders an entry's block-layout fields in declaration order. Themes that
+know their types usually replace this with explicit markup per field. */}}
+{{define "entry-blocks"}}{{range .Type.Fields}}{{if eq .Kind "blocks"}}
+<div class="blocks">{{$.Blocks ($.Entry.Fields.Blocks .Key)}}</div>
+{{end}}{{end}}{{end}}

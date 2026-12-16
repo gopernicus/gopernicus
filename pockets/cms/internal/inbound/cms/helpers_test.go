@@ -2,6 +2,7 @@ package cms
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -15,6 +16,9 @@ import (
 	"github.com/gopernicus/gopernicus/sdk/pkg/list"
 	"github.com/gopernicus/gopernicus/sdk/pkg/web"
 )
+
+// errNoBatch is what an unset GetMany fake returns.
+var errNoBatch = errors.New("fake: no batch lookup configured")
 
 // stringRenderer is a minimal web.Renderer that writes a fixed body, standing in
 // for a host's own theme component / per-entry render.
@@ -70,6 +74,7 @@ type fakeEntrySvc struct {
 	listFn      func(ctx context.Context, q content.EntryQuery) (list.Page[content.Entry], error)
 	byTermFn    func(ctx context.Context, termID string, q content.EntryQuery) (list.Page[content.Entry], error)
 	getFn       func(ctx context.Context, id string) (content.Entry, error)
+	getManyFn   func(ctx context.Context, ids []string) (map[string]content.Entry, error)
 	getSlugFn   func(ctx context.Context, typ, slug string) (content.Entry, error)
 	createFn    func(ctx context.Context, typeSlug string, in entrysvc.Input) (content.Entry, error)
 	editFn      func(ctx context.Context, id string, in entrysvc.Input) (content.Entry, error)
@@ -96,6 +101,14 @@ func (f *fakeEntrySvc) Get(ctx context.Context, id string) (content.Entry, error
 		return f.getFn(ctx, id)
 	}
 	return content.Entry{}, nil
+}
+
+// GetMany uses getManyFn; unset, it fails, so a lookup falls back to Get.
+func (f *fakeEntrySvc) GetMany(ctx context.Context, ids []string) (map[string]content.Entry, error) {
+	if f.getManyFn != nil {
+		return f.getManyFn(ctx, ids)
+	}
+	return nil, errNoBatch
 }
 func (f *fakeEntrySvc) GetBySlug(ctx context.Context, typ, slug string) (content.Entry, error) {
 	if f.getSlugFn != nil {
@@ -217,6 +230,15 @@ type fakeMediaSvc struct {
 	listFn   func(ctx context.Context) ([]media.Asset, error)
 	openFn   func(ctx context.Context, id string) (media.Asset, io.ReadCloser, error)
 	uploadFn func(ctx context.Context, filename, contentType string, size int64, r io.Reader) (media.Asset, error)
+	manyFn   func(ctx context.Context, ids []string) (map[string]media.Asset, error)
+}
+
+// GetMany uses manyFn; unset, it fails, so a lookup falls back to GetAsset.
+func (f *fakeMediaSvc) GetMany(ctx context.Context, ids []string) (map[string]media.Asset, error) {
+	if f.manyFn != nil {
+		return f.manyFn(ctx, ids)
+	}
+	return nil, errNoBatch
 }
 
 func (f *fakeMediaSvc) Upload(ctx context.Context, filename, contentType string, size int64, r io.Reader) (media.Asset, error) {

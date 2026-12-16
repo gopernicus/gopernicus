@@ -121,6 +121,19 @@ func (r entryRepo) Get(_ context.Context, id string) (content.Entry, error) {
 	return e, nil
 }
 
+// GetMany returns the present entries among ids, keyed by ID, without term IDs.
+func (r entryRepo) GetMany(_ context.Context, ids []string) (map[string]content.Entry, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := map[string]content.Entry{}
+	for _, id := range ids {
+		if e, ok := r.entries[id]; ok {
+			out[id] = e
+		}
+	}
+	return out, nil
+}
+
 func (r entryRepo) GetBySlug(_ context.Context, typ, slug string) (content.Entry, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -149,7 +162,7 @@ func (r entryRepo) List(_ context.Context, q content.EntryQuery) (list.Page[cont
 	defer r.mu.RUnlock()
 	var all []content.Entry
 	for _, e := range r.entries {
-		if e.Type == q.Type && (q.Status == "" || e.Status == q.Status) {
+		if e.Type == q.Type && (q.Status == "" || e.Status == q.Status) && list.MatchesSearch(e.Title, q.Search) {
 			all = append(all, e)
 		}
 	}
@@ -161,7 +174,7 @@ func (r entryRepo) ListByTerm(_ context.Context, termID string, q content.EntryQ
 	defer r.mu.RUnlock()
 	var matched []content.Entry
 	for id, e := range r.entries {
-		if e.Type == q.Type && (q.Status == "" || e.Status == q.Status) && slices.Contains(r.entryTerms[id], termID) {
+		if e.Type == q.Type && (q.Status == "" || e.Status == q.Status) && slices.Contains(r.entryTerms[id], termID) && list.MatchesSearch(e.Title, q.Search) {
 			matched = append(matched, e)
 		}
 	}
@@ -287,6 +300,35 @@ func (r menuRepo) GetMenuBySlug(_ context.Context, slug string) (menus.Menu, err
 	return menus.Menu{}, sdk.ErrNotFound
 }
 
+// UpdateMenu writes the name and updated_at; the slug never changes.
+func (r menuRepo) UpdateMenu(_ context.Context, id string, m menus.Menu) (menus.Menu, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cur, ok := r.menus[id]
+	if !ok {
+		return menus.Menu{}, sdk.ErrNotFound
+	}
+	cur.Name, cur.UpdatedAt = m.Name, m.UpdatedAt
+	r.menus[id] = cur
+	return cur, nil
+}
+
+// DeleteMenu removes a menu and its items.
+func (r menuRepo) DeleteMenu(_ context.Context, id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.menus[id]; !ok {
+		return sdk.ErrNotFound
+	}
+	delete(r.menus, id)
+	for iid, it := range r.items {
+		if it.MenuID == id {
+			delete(r.items, iid)
+		}
+	}
+	return nil
+}
+
 func (r menuRepo) ListMenus(_ context.Context) ([]menus.Menu, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -371,6 +413,32 @@ func (r assetRepo) Get(_ context.Context, id string) (media.Asset, error) {
 	if !ok {
 		return media.Asset{}, sdk.ErrNotFound
 	}
+	return a, nil
+}
+
+// GetMany returns the present assets among ids, keyed by ID.
+func (r assetRepo) GetMany(_ context.Context, ids []string) (map[string]media.Asset, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := map[string]media.Asset{}
+	for _, id := range ids {
+		if a, ok := r.assets[id]; ok {
+			out[id] = a
+		}
+	}
+	return out, nil
+}
+
+// UpdateAlt sets an asset's alt text.
+func (r assetRepo) UpdateAlt(_ context.Context, id, alt string) (media.Asset, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	a, ok := r.assets[id]
+	if !ok {
+		return media.Asset{}, sdk.ErrNotFound
+	}
+	a.Alt = alt
+	r.assets[id] = a
 	return a, nil
 }
 

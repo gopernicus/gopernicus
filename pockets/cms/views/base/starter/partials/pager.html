@@ -1,0 +1,5 @@
+{{/* Newer/older links for a paged list. Call with the View. */}}
+{{define "pager"}}{{if or .Pager.HasPrev .Pager.NextCursor}}<nav class="pager" aria-label="Pagination">
+  {{if .Pager.HasPrev}}<a href="{{.Pager.BaseHref}}{{with .Pager.PreviousCursor}}?cursor={{.}}{{end}}" rel="prev">← Newer</a>{{end}}
+  {{with .Pager.NextCursor}}<a href="{{$.Pager.BaseHref}}?cursor={{.}}" rel="next">Older →</a>{{end}}
+</nav>{{end}}{{end}}

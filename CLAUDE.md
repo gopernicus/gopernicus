@@ -21,3 +21,14 @@ comment, commit message, PR title or body, issue, and release note.
 
 Plans live in the gitignored `.claude/plans/`. Never commit a `plans/`
 directory, and never link a plan file from tracked docs or code.
+
+## Browser support for shipped HTML, CSS and JavaScript
+
+This covers the starter theme, the admin, and anything else gopernicus ships
+to a browser.
+
+- Use Baseline Widely available features without fallbacks.
+- Use a Baseline Newly available feature only when the page still works
+  without it. Its fallback is at most 20 lines of our own code and adds no
+  dependency. If a fallback would cost more, choose another design.
+- Never add a polyfill package.

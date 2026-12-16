@@ -17,3 +17,9 @@ var OrderFields = map[string]list.OrderField{
 // created_at DESC (with the store's id DESC tiebreak). Its Field is the resolved
 // column, so a backend matches it against OrderFields by column.
 var DefaultOrder = list.NewOrder("created_at", list.DESC)
+
+// SearchFields are the columns an entry list's Request.Search matches (a
+// case-insensitive literal substring, list.MatchesSearch): the spine title
+// only, which is how the admin finds an entry to relate or link to. Custom
+// fields are not searchable for the same reason they are not sortable.
+var SearchFields = []list.SearchField{{Column: "title"}}

@@ -1,0 +1,19 @@
+{{define "content"}}
+<h1 id="contact-heading">Contact us</h1>
+{{with .Contact.FormError}}<p class="form-error" id="contact-error" role="alert">{{.}}</p>{{end}}
+<form class="form" method="post" action="/contact" aria-labelledby="contact-heading">
+  <div class="field">
+    <label for="name">Name <span aria-hidden="true">*</span></label>
+    <input id="name" name="name" autocomplete="name" required value="{{.Contact.Name}}"{{if .Contact.FormError}} aria-describedby="contact-error"{{end}}>
+  </div>
+  <div class="field">
+    <label for="email">Email <span aria-hidden="true">*</span></label>
+    <input id="email" name="email" type="email" autocomplete="email" autocapitalize="none" autocorrect="off" spellcheck="false" required value="{{.Contact.Email}}"{{if .Contact.FormError}} aria-describedby="contact-error"{{end}}>
+  </div>
+  <div class="field">
+    <label for="message">Message <span aria-hidden="true">*</span></label>
+    <textarea id="message" name="message" rows="6" required{{if .Contact.FormError}} aria-describedby="contact-error"{{end}}>{{.Contact.Message}}</textarea>
+  </div>
+  <button type="submit">Send message</button>
+</form>
+{{end}}

@@ -1,0 +1,12 @@
+{{/* A list of entries with title, date and excerpt. Call with the View:
+{{template "entry-list" .}} — it reads .Items. */}}
+{{define "entry-list"}}{{if .Items}}<ul class="entry-list" role="list">
+  {{range .Items}}<li>
+    <article>
+      <h2><a href="{{$.URL .}}">{{.Title}}</a></h2>
+      <p class="meta"><time datetime="{{.CreatedAt.Format "2006-01-02"}}">{{.CreatedAt.Format "January 2, 2006"}}</time></p>
+      {{with .Excerpt}}<p>{{.}}</p>{{end}}
+    </article>
+  </li>
+  {{end}}
+</ul>{{else}}<p>Nothing published yet.</p>{{end}}{{end}}

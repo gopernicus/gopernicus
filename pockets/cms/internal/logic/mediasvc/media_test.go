@@ -30,6 +30,24 @@ func (f *fakeAssets) Get(ctx context.Context, id string) (media.Asset, error) {
 	}
 	return a, nil
 }
+func (f *fakeAssets) GetMany(_ context.Context, ids []string) (map[string]media.Asset, error) {
+	out := map[string]media.Asset{}
+	for _, id := range ids {
+		if a, ok := f.byID[id]; ok {
+			out[id] = a
+		}
+	}
+	return out, nil
+}
+func (f *fakeAssets) UpdateAlt(_ context.Context, id, alt string) (media.Asset, error) {
+	a, ok := f.byID[id]
+	if !ok {
+		return media.Asset{}, sdk.ErrNotFound
+	}
+	a.Alt = alt
+	f.byID[id] = a
+	return a, nil
+}
 func (f *fakeAssets) List(ctx context.Context) ([]media.Asset, error) {
 	var out []media.Asset
 	for _, a := range f.byID {

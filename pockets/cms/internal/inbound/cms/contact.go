@@ -16,20 +16,23 @@ type messagingService interface {
 	ListInquiries(ctx context.Context) ([]messaging.Inquiry, error)
 }
 
-// ContactHandlers holds the public contact form + the admin inquiry list.
+// ContactHandlers holds the public contact form (rendered through the Theme,
+// via pub) + the admin inquiry list (rendered through views).
 type ContactHandlers struct {
 	svc   messagingService
+	pub   *PublicHandlers
 	views Views
 }
 
-// NewContactHandlers constructs the contact handlers over svc and the HTML port.
-func NewContactHandlers(svc messagingService, views Views) *ContactHandlers {
-	return &ContactHandlers{svc: svc, views: views}
+// NewContactHandlers constructs the contact handlers over svc, the public
+// handlers (for themed pages) and the admin HTML port (nil when no admin).
+func NewContactHandlers(svc messagingService, pub *PublicHandlers, views Views) *ContactHandlers {
+	return &ContactHandlers{svc: svc, pub: pub, views: views}
 }
 
 // Form renders the public contact form.
 func (h *ContactHandlers) Form(w http.ResponseWriter, r *http.Request) {
-	web.Render(r.Context(), w, http.StatusOK, h.views.ContactForm(ContactModel{}))
+	h.pub.render(w, r, h.pub.page(r, PageContact))
 }
 
 // Submit handles a contact-form submission.
@@ -47,14 +50,16 @@ func (h *ContactHandlers) Submit(w http.ResponseWriter, r *http.Request) {
 	if _, err := h.svc.Submit(r.Context(), model.Name, model.Email, model.Message); err != nil {
 		if errors.Is(err, sdk.ErrInvalidInput) {
 			model.FormError = err.Error()
-			web.Render(r.Context(), w, http.StatusBadRequest, h.views.ContactForm(model))
+			p := h.pub.page(r, PageContact)
+			p.Status, p.Contact = http.StatusBadRequest, model
+			h.pub.render(w, r, p)
 			return
 		}
 		// Inquiry may still be persisted (notification failure); surface a 500.
 		h.renderPublicError(w, r, err)
 		return
 	}
-	web.Render(r.Context(), w, http.StatusOK, h.views.ContactThanks())
+	h.pub.render(w, r, h.pub.page(r, PageContactThanks))
 }
 
 // Inquiries renders the admin list of received inquiries.
@@ -78,9 +83,5 @@ func (h *ContactHandlers) renderError(w http.ResponseWriter, r *http.Request, er
 // renderPublicError renders through the public error view: a public route must
 // not render the admin chrome, which would leak the admin navigation.
 func (h *ContactHandlers) renderPublicError(w http.ResponseWriter, r *http.Request, err error) {
-	mapped := web.ErrFromDomain(err)
-	if mapped.Status >= http.StatusInternalServerError {
-		web.RecordError(w, err)
-	}
-	web.Render(r.Context(), w, mapped.Status, h.views.Error(mapped.Status, mapped.Message))
+	h.pub.renderError(w, r, err)
 }
