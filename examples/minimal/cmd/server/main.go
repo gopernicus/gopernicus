@@ -113,7 +113,7 @@ func run(ctx context.Context, log *slog.Logger, mode environment.Mode) error {
 	}))
 	cataloghttp.Mount(router, catalog.New(catalogstore.NewCMS(repos.Entries), catalogCache, 30*time.Second))
 
-	if err := cms.Register(mount, repos, cms.Config{
+	cmsCfg := cms.Config{
 		Views:     cmsViews,                                // the ui/goth-backed bundled default
 		Types:     []content.ContentType{productType()},    // host-registered custom type (zero migration)
 		Templates: []cms.TemplateBinding{productBinding()}, // its dev-authored renderer
@@ -126,8 +126,23 @@ func run(ctx context.Context, log *slog.Logger, mode environment.Mode) error {
 		// production. A real host passes an authorizing AdminMiddleware instead.
 		AdminUngatedAcknowledged: true,
 		RuntimeMode:              mode,
-	}); err != nil {
+	}
+	demo, demoOn, err := newKitDemo(mode)
+	if err != nil {
 		return err
+	}
+	if demoOn {
+		if err := demo.configure(&cmsCfg); err != nil {
+			return err
+		}
+	}
+	if err := cms.Register(mount, repos, cmsCfg); err != nil {
+		return err
+	}
+	if demoOn {
+		if err := demo.mount(mount, cmsCfg); err != nil {
+			return err
+		}
 	}
 
 	// Host-local liveness probe (host route, not pocket surface). Mounted on

@@ -1,0 +1,213 @@
+// The media and entry pickers, and the image and relation editors built on them.
+
+import { useEffect, useId, useRef, useState } from "react";
+import type { Asset, EntrySummary } from "@gopernicus/cms-client";
+import { useKit, type EditorProps } from "../context.tsx";
+import { formMessage } from "../errors.ts";
+import { CloseButton, Modal, useModalClose } from "../Modal.tsx";
+
+export interface MediaPickerProps {
+  open: boolean;
+  onClose(asset: Asset | null): void;
+}
+
+/** Lists image assets to choose from, with an upload. */
+export function MediaPicker({ open, onClose }: MediaPickerProps) {
+  const { client } = useKit();
+  const [assets, setAssets] = useState<Asset[] | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const uploadId = useId();
+  // The upload finishes outside the dialog's render, so it closes the dialog
+  // through a ref its body fills in.
+  const closeWith = useRef<((v: string) => void) | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    setError("");
+    client.media.list().then(
+      (r) => live && setAssets(r.items.filter((a) => a.content_type.startsWith("image/"))),
+      (e: unknown) => live && setError(formMessage(e)),
+    );
+    return () => { live = false; };
+  }, [open, client]);
+
+  async function upload(file: File) {
+    setBusy(true);
+    setError("");
+    try {
+      uploaded.current = await client.media.upload(file);
+      closeWith.current?.(uploaded.current.id);
+    } catch (e) {
+      setError(formMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const uploaded = useRef<Asset | null>(null);
+  return (
+    <Modal open={open} title="Choose an image" className="gp-dialog--wide" onClose={(v) => {
+      const a = uploaded.current?.id === v ? uploaded.current : assets?.find((x) => x.id === v);
+      uploaded.current = null;
+      onClose(a ?? null);
+    }}>
+      <div className="gp-field">
+        <label htmlFor={uploadId}>Upload an image</label>
+        <input id={uploadId} type="file" accept="image/*" disabled={busy}
+          onChange={(e) => { const f = e.target.files?.[0]; if (f) void upload(f); }} />
+      </div>
+      {error && <p className="gp-error" role="alert">{error}</p>}
+      {assets === null && !error && <p>Loading…</p>}
+      {assets?.length === 0 && <p>No images yet.</p>}
+      <CloseBridge target={closeWith} />
+      <ul className="gp-grid" aria-label="Images">
+        {assets?.map((a) => (
+          <li key={a.id}>
+            <CloseButton value={a.id} className="gp-asset">
+              <img src={a.url} alt="" width={a.width || undefined} height={a.height || undefined} loading="lazy" />
+              <span>{a.alt || a.filename}</span>
+            </CloseButton>
+          </li>
+        ))}
+      </ul>
+      <div className="gp-dialog__actions">
+        <CloseButton value="">Cancel</CloseButton>
+      </div>
+    </Modal>
+  );
+}
+
+export interface EntryPickerProps {
+  open: boolean;
+  /** The content type to search; empty offers a choice of types. */
+  type: string;
+  onClose(entry: EntrySummary | null): void;
+}
+
+/** Searches entries of a type by title. */
+export function EntryPicker({ open, type, onClose }: EntryPickerProps) {
+  const { client, schema } = useKit();
+  const [chosenType, setChosenType] = useState(type || schema.types[0]?.slug || "");
+  const [q, setQ] = useState("");
+  const [items, setItems] = useState<EntrySummary[] | null>(null);
+  const [error, setError] = useState("");
+  const searchId = useId();
+  const typeId = useId();
+
+  useEffect(() => {
+    if (!open || !chosenType) return;
+    let live = true;
+    const t = setTimeout(() => {
+      client.entries.list({ type: chosenType, q, limit: 20 }).then(
+        (p) => { if (live) { setItems(p.items); setError(""); } },
+        (e: unknown) => live && setError(formMessage(e)),
+      );
+    }, 200);
+    return () => { live = false; clearTimeout(t); };
+  }, [open, chosenType, q, client]);
+
+  return (
+    <Modal open={open} title="Choose an entry" onClose={(v) => onClose(items?.find((x) => x.id === v) ?? null)}>
+      {!type && (
+        <div className="gp-field">
+          <label htmlFor={typeId}>Type</label>
+          <select id={typeId} className="gp-select" value={chosenType} onChange={(e) => setChosenType(e.target.value)}>
+            {schema.types.map((t) => <option key={t.slug} value={t.slug}>{t.singular || t.slug}</option>)}
+          </select>
+        </div>
+      )}
+      <div className="gp-field">
+        <label htmlFor={searchId}>Search by title</label>
+        <input id={searchId} type="search" className="gp-input" data-autofocus="" value={q} onChange={(e) => setQ(e.target.value)} />
+      </div>
+      {error && <p className="gp-error" role="alert">{error}</p>}
+      <ul className="gp-choices" aria-label="Entries">
+        {items?.map((it) => (
+          <li key={it.id}>
+            <CloseButton value={it.id} className="gp-choice">
+              {it.title || it.slug} <span className="gp-help">{it.status}</span>
+            </CloseButton>
+          </li>
+        ))}
+      </ul>
+      {items?.length === 0 && <p>No matches.</p>}
+      <div className="gp-dialog__actions">
+        <CloseButton value="">Cancel</CloseButton>
+      </div>
+    </Modal>
+  );
+}
+
+/** Loads an entry's title for display; "" while loading or when missing. */
+export function useEntryTitle(id: string): string {
+  const { client } = useKit();
+  const [title, setTitle] = useState("");
+  useEffect(() => {
+    if (!id) { setTitle(""); return; }
+    let live = true;
+    client.entries.get(id).then((e) => live && setTitle(e.title || e.slug), () => live && setTitle(`missing entry ${id}`));
+    return () => { live = false; };
+  }, [id, client]);
+  return title;
+}
+
+// The field's <label for> would name a picker button by the field alone, hiding
+// its visible text ("Choose image"); naming it by itself then the label keeps
+// the visible text in the accessible name (WCAG 2.5.3).
+export function ImageEditor({ value, onChange, id, labelId, describedBy }: EditorProps) {
+  const { client } = useKit();
+  const assetId = typeof value === "string" ? value : "";
+  const [asset, setAsset] = useState<Asset | null>(null);
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    if (!assetId) { setAsset(null); return; }
+    let live = true;
+    client.media.get(assetId).then((a) => live && setAsset(a), () => live && setAsset(null));
+    return () => { live = false; };
+  }, [assetId, client]);
+
+  return (
+    <div className="gp-picked">
+      {asset ? (
+        <figure className="gp-picked__preview">
+          <img src={asset.url} alt={asset.alt} width={asset.width || undefined} height={asset.height || undefined} />
+          <figcaption>{asset.alt || asset.filename}</figcaption>
+        </figure>
+      ) : assetId ? <p className="gp-help">Image {assetId}</p> : <p className="gp-help">No image chosen.</p>}
+      <div className="gp-actions">
+        <button id={id} type="button" className="gp-button" aria-labelledby={`${id} ${labelId}`} aria-describedby={describedBy} onClick={() => setOpen(true)}>
+          {assetId ? "Change image" : "Choose image"}
+        </button>
+        {assetId && <button type="button" className="gp-button" onClick={() => onChange(undefined)}>Remove image</button>}
+      </div>
+      <MediaPicker open={open} onClose={(a) => { setOpen(false); if (a) onChange(a.id); }} />
+    </div>
+  );
+}
+
+export function RelationEditor({ field, value, onChange, id, labelId, describedBy }: EditorProps) {
+  const entryId = typeof value === "string" ? value : "";
+  const title = useEntryTitle(entryId);
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="gp-picked">
+      <p className="gp-help">{entryId ? title || "Loading…" : "No entry chosen."}</p>
+      <div className="gp-actions">
+        <button id={id} type="button" className="gp-button" aria-labelledby={`${id} ${labelId}`} aria-describedby={describedBy} onClick={() => setOpen(true)}>
+          {entryId ? "Change entry" : "Choose entry"}
+        </button>
+        {entryId && <button type="button" className="gp-button" onClick={() => onChange(undefined)}>Clear</button>}
+      </div>
+      <EntryPicker open={open} type={field.rel_to ?? ""} onClose={(e) => { setOpen(false); if (e) onChange(e.id); }} />
+    </div>
+  );
+}
+
+/** Exposes the enclosing Modal's close function through a ref, for async work. */
+function CloseBridge({ target }: { target: { current: ((v: string) => void) | null } }) {
+  target.current = useModalClose();
+  return null;
+}

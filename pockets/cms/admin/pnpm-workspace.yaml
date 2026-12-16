@@ -3,3 +3,7 @@ packages:
 
 # No dependency runs install scripts.
 onlyBuiltDependencies: []
+
+# Dependency versions are pinned exactly (owner ruling): `pnpm add` writes
+# 1.2.3, never ^1.2.3. Peer dependencies stay ranges.
+saveExact: true

@@ -41,3 +41,6 @@ go.work.sum
 pockets/cms/admin/node_modules/
 pockets/cms/admin/packages/*/node_modules/
 pockets/cms/admin/packages/*/dist/
+pockets/cms/admin/packages/*/e2e/dist/
+pockets/cms/admin/packages/*/test-results/
+pockets/cms/admin/packages/*/playwright-report/
