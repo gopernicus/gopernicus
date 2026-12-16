@@ -4,7 +4,7 @@
 # directive in pockets/cms/views/goth/go.mod (where the .templ sources live),
 # so `go tool templ` is reproducible.
 
-MODULES = sdk pockets integrations/authentication/auth0 integrations/authentication/firebase integrations/cryptids/bcrypt integrations/cryptids/go-oidc integrations/cryptids/go-webauthn integrations/cryptids/golang-jwt integrations/cryptids/google-uuid integrations/datastores/pgxdb integrations/datastores/turso integrations/email/sendgrid integrations/encoding/rsc-qr integrations/filestorage/gcs integrations/filestorage/s3 integrations/kvstores/goredis integrations/oauth/github integrations/oauth/google integrations/passwords/hibp integrations/scheduling/robfig-cron integrations/tracing/otel pockets/authentication pockets/authentication/stores/pgx pockets/authentication/stores/turso pockets/authentication/views/goth pockets/authorization pockets/authorization/stores/pgx pockets/authorization/stores/turso pockets/authorization/stores/goredis pockets/cms pockets/cms/stores/pgx pockets/cms/stores/turso pockets/cms/views/base pockets/cms/views/goth pockets/events pockets/events/stores/pgx pockets/events/stores/turso pockets/jobs pockets/jobs/stores/pgx pockets/jobs/stores/turso pockets/secrets pockets/secrets/stores/pgx ui/goth examples/auth-cms examples/cms examples/external-identity examples/goth-showcase examples/jobs-minimal examples/minimal examples/production-baseline workshop/gopernicus
+MODULES = sdk pockets integrations/authentication/auth0 integrations/cryptids/bcrypt integrations/cryptids/go-oidc integrations/cryptids/go-webauthn integrations/cryptids/golang-jwt integrations/cryptids/google-uuid integrations/datastores/pgxdb integrations/datastores/turso integrations/email/sendgrid integrations/encoding/rsc-qr integrations/filestorage/gcs integrations/filestorage/s3 integrations/kvstores/goredis integrations/oauth/github integrations/oauth/google integrations/passwords/hibp integrations/scheduling/robfig-cron integrations/tracing/otel pockets/authentication pockets/authentication/stores/pgx pockets/authentication/stores/turso pockets/authentication/views/goth pockets/authorization pockets/authorization/stores/pgx pockets/authorization/stores/turso pockets/authorization/stores/goredis pockets/cms pockets/cms/stores/pgx pockets/cms/stores/turso pockets/cms/views/base pockets/cms/views/goth pockets/events pockets/events/stores/pgx pockets/events/stores/turso pockets/jobs pockets/jobs/stores/pgx pockets/jobs/stores/turso pockets/secrets pockets/secrets/stores/pgx ui/goth examples/auth-cms examples/cms examples/external-identity examples/goth-showcase examples/jobs-minimal examples/minimal examples/production-baseline workshop/gopernicus
 
 # STORE_MODULES carry env-gated live conformance suites (storetest against a real
 # database). `make check`/`make test` run them hermetically (loud skips); `make
@@ -19,14 +19,11 @@ STORE_MODULES = pockets/cms/stores/pgx pockets/cms/stores/turso pockets/authenti
 # is a separate verification leg.
 INTEGRATION_TAG_MODULES = $(filter %/turso,$(STORE_MODULES)) integrations/datastores/turso pockets/authorization/stores/goredis
 # PROVIDER_LIVE_TAG_MODULES carry a bare `-tags=live` leg against a real identity
-# provider tenant (owner-minted tokens; env-gated, never run by CI).
-# EMULATOR_TAG_MODULES carry a `-tags=emulator` leg against the Firebase Auth
-# emulator (`make dev-firebase`). `make check` vets both compile-only so the
-# tagged legs cannot rot between manual runs.
-PROVIDER_LIVE_TAG_MODULES = integrations/authentication/auth0 integrations/authentication/firebase integrations/cryptids/go-oidc
-EMULATOR_TAG_MODULES = integrations/authentication/firebase
+# provider tenant (owner-minted tokens; env-gated, never run by CI). `make check`
+# vets them compile-only so the tagged legs cannot rot between manual runs.
+PROVIDER_LIVE_TAG_MODULES = integrations/authentication/auth0 integrations/cryptids/go-oidc
 
-.PHONY: generate generate-ui-assets build vet test test-stores vuln test-ui-browser docs-install docs docs-build run migrate check tidy guard warm-scaffold-cache dev-firebase dev-firebase-down \
+.PHONY: generate generate-ui-assets build vet test test-stores vuln test-ui-browser docs-install docs docs-build run migrate check tidy guard warm-scaffold-cache \
 	guard-sdk-stdlib guard-pocket-isolation guard-sdk-no-outward guard-no-legacy-path \
 	guard-pocket-dependencies guard-pocket-transport-sdk-web guard-pocket-no-cross-pocket \
 	guard-store-no-foreign-pocket guard-no-underlying guard-no-lax-scan \
@@ -90,12 +87,6 @@ test:
 #   docker run --rm -d -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgres:18
 #   POSTGRES_TEST_DSN='postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable' \
 #     make test-stores
-# The Firebase Auth emulator (integrations/authentication/firebase -tags=emulator)
-# is `make dev-firebase`; the equivalent one-off container is:
-#   docker build -t gopernicus/firebase-auth-emulator:15.34.0 workshop/dev/firebase
-#   docker run --rm -d -p 127.0.0.1:9099:9099 --name gopernicus-firebase-auth-emulator \
-#     gopernicus/firebase-auth-emulator:15.34.0
-#   FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 (project demo-gopernicus)
 # pgx-leg runs one pgx store module's live suite twice: once unqualified (the
 # default every existing host runs) and once with POSTGRES_TEST_SCHEMA set, so
 # every statement is proven both bare and schema-qualified
@@ -133,17 +124,6 @@ test-stores:
 	@echo "== pockets/authorization/stores/turso (live, -tags=integration) =="
 	@cd pockets/authorization/stores/turso && go test -tags=integration ./...
 	$(call pgx-leg,pockets/secrets/stores/pgx)
-
-# dev-firebase starts the Firebase Auth emulator (auth only, demo-gopernicus
-# project, no credentials) on 127.0.0.1:9099 from workshop/dev/firebase, whose
-# Dockerfile pins firebase-tools and the node base image. Docker-gated and never
-# part of `check`; the -tags=emulator leg skips loudly without it.
-dev-firebase:
-	docker compose -f workshop/dev/firebase/docker-compose.yml up -d --build --wait
-	@echo "Firebase Auth emulator: FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 FIREBASE_PROJECT_ID=demo-gopernicus"
-
-dev-firebase-down:
-	docker compose -f workshop/dev/firebase/docker-compose.yml down
 
 # test-ui-browser runs the ui/goth three-engine Playwright + axe harness
 # (Chromium, Firefox, WebKit) against the zero-datastore examples/goth-showcase
@@ -552,7 +532,6 @@ check:
 	@echo "== integration-tag vet (compile-only, no DB) =="
 	@for m in $(INTEGRATION_TAG_MODULES); do echo "== vet -tags=integration $$m =="; (cd $$m && go vet -tags=integration ./...) || exit 1; done
 	@for m in $(PROVIDER_LIVE_TAG_MODULES); do echo "== vet -tags=live $$m =="; (cd $$m && go vet -tags=live ./...) || exit 1; done
-	@for m in $(EMULATOR_TAG_MODULES); do echo "== vet -tags=emulator $$m =="; (cd $$m && go vet -tags=emulator ./...) || exit 1; done
 	@echo "== vet -tags='livedelivery integration' examples/auth-cms/cmd/server (compile-only, no DB) =="
 	@cd examples/auth-cms && go vet -tags='livedelivery integration' ./cmd/server/
 	@$(MAKE) guard

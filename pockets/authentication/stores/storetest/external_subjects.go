@@ -76,12 +76,12 @@ func requireExternalAbsent(t *testing.T, repos auth.Repositories, provider, subj
 }
 
 func testExternalGetUnknown(t *testing.T, repos auth.Repositories) {
-	requireExternalAbsent(t, repos, "firebase", "nobody")
+	requireExternalAbsent(t, repos, "idp", "nobody")
 }
 
 func testExternalProvisionPersists(t *testing.T, repos auth.Repositories) {
 	ctx := context.Background()
-	u, ident, mirror := externalProvisionInput(t, "jit@example.com", "firebase", "sub-1", notifyOnlyUses)
+	u, ident, mirror := externalProvisionInput(t, "jit@example.com", "idp", "sub-1", notifyOnlyUses)
 	created, createdIdent, err := repos.Users.Provision(ctx, u, ident, user.InitialCredentials{External: &mirror})
 	if err != nil {
 		t.Fatalf("Provision: %v", err)
@@ -89,7 +89,7 @@ func testExternalProvisionPersists(t *testing.T, repos auth.Repositories) {
 	if created.ID == "" || createdIdent.UserID != created.ID {
 		t.Fatalf("Provision returned user %q, identifier owner %q", created.ID, createdIdent.UserID)
 	}
-	got, err := repos.ExternalSubjects.Get(ctx, "firebase", "sub-1")
+	got, err := repos.ExternalSubjects.Get(ctx, "idp", "sub-1")
 	if err != nil {
 		t.Fatalf("Get after Provision: %v — the store dropped InitialCredentials.External", err)
 	}
@@ -107,13 +107,13 @@ func testExternalProvisionPersists(t *testing.T, repos auth.Repositories) {
 
 func testExternalProvisionSubjectCollision(t *testing.T, repos auth.Repositories) {
 	ctx := context.Background()
-	u, ident, mirror := externalProvisionInput(t, "first@example.com", "firebase", "dup", notifyOnlyUses)
+	u, ident, mirror := externalProvisionInput(t, "first@example.com", "idp", "dup", notifyOnlyUses)
 	first, _, err := repos.Users.Provision(ctx, u, ident, user.InitialCredentials{External: &mirror})
 	if err != nil {
 		t.Fatalf("first Provision: %v", err)
 	}
 
-	u2, ident2, mirror2 := externalProvisionInput(t, "second@example.com", "firebase", "dup", notifyOnlyUses)
+	u2, ident2, mirror2 := externalProvisionInput(t, "second@example.com", "idp", "dup", notifyOnlyUses)
 	if _, _, err := repos.Users.Provision(ctx, u2, ident2, user.InitialCredentials{External: &mirror2}); !errors.Is(err, sdk.ErrAlreadyExists) {
 		t.Fatalf("colliding Provision: err=%v, want sdk.ErrAlreadyExists", err)
 	}
@@ -123,7 +123,7 @@ func testExternalProvisionSubjectCollision(t *testing.T, repos auth.Repositories
 	if _, err := repos.Identifiers.Get(ctx, ident2.ID); !errors.Is(err, sdk.ErrNotFound) {
 		t.Fatalf("losing identifier persisted: err=%v, want sdk.ErrNotFound", err)
 	}
-	got, err := repos.ExternalSubjects.Get(ctx, "firebase", "dup")
+	got, err := repos.ExternalSubjects.Get(ctx, "idp", "dup")
 	if err != nil || got.UserID != first.ID {
 		t.Fatalf("mirror after collision = %+v, %v; want owner %s", got, err, first.ID)
 	}
@@ -140,11 +140,11 @@ func testExternalProvisionIdentifierCollision(t *testing.T, repos auth.Repositor
 	ctx := context.Background()
 	seedDirectoryUser(t, repos, "taken@example.com", suiteBase, suiteBase)
 
-	u, ident, mirror := externalProvisionInput(t, "taken@example.com", "firebase", "loser", loginRecoveryUses)
+	u, ident, mirror := externalProvisionInput(t, "taken@example.com", "idp", "loser", loginRecoveryUses)
 	if _, _, err := repos.Users.Provision(ctx, u, ident, user.InitialCredentials{External: &mirror}); !errors.Is(err, sdk.ErrAlreadyExists) {
 		t.Fatalf("Provision over a taken login claim: err=%v, want sdk.ErrAlreadyExists", err)
 	}
-	requireExternalAbsent(t, repos, "firebase", "loser")
+	requireExternalAbsent(t, repos, "idp", "loser")
 	if _, err := repos.Users.Get(ctx, u.ID); !errors.Is(err, sdk.ErrNotFound) {
 		t.Fatalf("losing user persisted: err=%v, want sdk.ErrNotFound", err)
 	}
@@ -160,7 +160,7 @@ func testExternalConcurrentProvision(t *testing.T, repos auth.Repositories) {
 		otherErrs []error
 	)
 	for i := range racers {
-		u, ident, mirror := externalProvisionInput(t, "racer"+string(rune('a'+i))+"@example.com", "firebase", "race", notifyOnlyUses)
+		u, ident, mirror := externalProvisionInput(t, "racer"+string(rune('a'+i))+"@example.com", "idp", "race", notifyOnlyUses)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -182,7 +182,7 @@ func testExternalConcurrentProvision(t *testing.T, repos auth.Repositories) {
 	if len(winners) != 1 {
 		t.Fatalf("racing Provision winners = %d, want exactly 1", len(winners))
 	}
-	got, err := repos.ExternalSubjects.Get(ctx, "firebase", "race")
+	got, err := repos.ExternalSubjects.Get(ctx, "idp", "race")
 	if err != nil || got.UserID != winners[0] {
 		t.Fatalf("mirror = %+v, %v; want owner %s", got, err, winners[0])
 	}
@@ -191,15 +191,15 @@ func testExternalConcurrentProvision(t *testing.T, repos auth.Repositories) {
 func testExternalLink(t *testing.T, repos auth.Repositories) {
 	ctx := context.Background()
 	owner := seedDirectoryUser(t, repos, "linked@example.com", suiteBase, suiteBase)
-	in := linkInput(t, "firebase", "admin-linked", owner.ID)
+	in := linkInput(t, "idp", "admin-linked", owner.ID)
 	linked, err := repos.ExternalSubjects.Link(ctx, in)
 	if err != nil {
 		t.Fatalf("Link: %v", err)
 	}
-	if linked.UserID != owner.ID || linked.Provider != "firebase" || linked.Subject != "admin-linked" {
+	if linked.UserID != owner.ID || linked.Provider != "idp" || linked.Subject != "admin-linked" {
 		t.Fatalf("Link returned %+v", linked)
 	}
-	got, err := repos.ExternalSubjects.Get(ctx, "firebase", "admin-linked")
+	got, err := repos.ExternalSubjects.Get(ctx, "idp", "admin-linked")
 	if err != nil || got.UserID != owner.ID || got.Issuer != in.Issuer || !got.FirstSeenAt.Equal(in.FirstSeenAt) {
 		t.Fatalf("Get after Link = %+v, %v", got, err)
 	}
@@ -209,23 +209,23 @@ func testExternalLinkTaken(t *testing.T, repos auth.Repositories) {
 	ctx := context.Background()
 	first := seedDirectoryUser(t, repos, "owner@example.com", suiteBase, suiteBase)
 	second := seedDirectoryUser(t, repos, "thief@example.com", suiteBase, suiteBase)
-	if _, err := repos.ExternalSubjects.Link(ctx, linkInput(t, "firebase", "taken", first.ID)); err != nil {
+	if _, err := repos.ExternalSubjects.Link(ctx, linkInput(t, "idp", "taken", first.ID)); err != nil {
 		t.Fatalf("Link: %v", err)
 	}
-	if _, err := repos.ExternalSubjects.Link(ctx, linkInput(t, "firebase", "taken", second.ID)); !errors.Is(err, sdk.ErrAlreadyExists) {
+	if _, err := repos.ExternalSubjects.Link(ctx, linkInput(t, "idp", "taken", second.ID)); !errors.Is(err, sdk.ErrAlreadyExists) {
 		t.Fatalf("Link to a taken subject: err=%v, want sdk.ErrAlreadyExists", err)
 	}
-	got, err := repos.ExternalSubjects.Get(ctx, "firebase", "taken")
+	got, err := repos.ExternalSubjects.Get(ctx, "idp", "taken")
 	if err != nil || got.UserID != first.ID {
 		t.Fatalf("mapping after refused Link = %+v, %v; want owner %s", got, err, first.ID)
 	}
 }
 
 func testExternalLinkMissingUser(t *testing.T, repos auth.Repositories) {
-	if _, err := repos.ExternalSubjects.Link(context.Background(), linkInput(t, "firebase", "orphan", "no-such-user")); err == nil {
+	if _, err := repos.ExternalSubjects.Link(context.Background(), linkInput(t, "idp", "orphan", "no-such-user")); err == nil {
 		t.Fatal("Link to a missing user succeeded")
 	}
-	requireExternalAbsent(t, repos, "firebase", "orphan")
+	requireExternalAbsent(t, repos, "idp", "orphan")
 }
 
 func testExternalLinkInactiveUser(t *testing.T, repos auth.Repositories) {
@@ -237,10 +237,10 @@ func testExternalLinkInactiveUser(t *testing.T, repos auth.Repositories) {
 	if _, err := repos.UserAdmin.SetStatus(ctx, u.ID, user.StatusDeactivated, suiteBase.Add(time.Hour)); err != nil {
 		t.Fatalf("SetStatus(deactivated): %v", err)
 	}
-	if _, err := repos.ExternalSubjects.Link(ctx, linkInput(t, "firebase", "inactive", u.ID)); err == nil {
+	if _, err := repos.ExternalSubjects.Link(ctx, linkInput(t, "idp", "inactive", u.ID)); err == nil {
 		t.Fatal("Link to a deactivated user succeeded")
 	}
-	requireExternalAbsent(t, repos, "firebase", "inactive")
+	requireExternalAbsent(t, repos, "idp", "inactive")
 }
 
 func testExternalListByUser(t *testing.T, repos auth.Repositories) {
@@ -252,9 +252,9 @@ func testExternalListByUser(t *testing.T, repos auth.Repositories) {
 	alice := seedDirectoryUser(t, repos, "alice-ext@example.com", suiteBase, suiteBase)
 	bob := seedDirectoryUser(t, repos, "bob-ext@example.com", suiteBase, suiteBase)
 	for _, link := range []externalsubject.ExternalSubject{
-		linkInput(t, "firebase", "alice-1", alice.ID),
+		linkInput(t, "idp", "alice-1", alice.ID),
 		linkInput(t, "auth0", "alice-1", alice.ID),
-		linkInput(t, "firebase", "bob-1", bob.ID),
+		linkInput(t, "idp", "bob-1", bob.ID),
 	} {
 		if _, err := repos.ExternalSubjects.Link(ctx, link); err != nil {
 			t.Fatalf("Link(%s, %s): %v", link.Provider, link.Subject, err)
@@ -273,25 +273,25 @@ func testExternalListByUser(t *testing.T, repos auth.Repositories) {
 		keys = append(keys, s.Provider+"/"+s.Subject)
 	}
 	slices.Sort(keys)
-	if got, want := strings.Join(keys, ","), "auth0/alice-1,firebase/alice-1"; got != want {
+	if got, want := strings.Join(keys, ","), "auth0/alice-1,idp/alice-1"; got != want {
 		t.Fatalf("ListByUser(alice) = %s, want %s", got, want)
 	}
 }
 
 func testExternalUnlink(t *testing.T, repos auth.Repositories) {
 	ctx := context.Background()
-	if err := repos.ExternalSubjects.Unlink(ctx, "firebase", "never"); !errors.Is(err, sdk.ErrNotFound) {
+	if err := repos.ExternalSubjects.Unlink(ctx, "idp", "never"); !errors.Is(err, sdk.ErrNotFound) {
 		t.Fatalf("Unlink(unknown): err=%v, want sdk.ErrNotFound", err)
 	}
 	owner := seedDirectoryUser(t, repos, "unlink@example.com", suiteBase, suiteBase)
-	if _, err := repos.ExternalSubjects.Link(ctx, linkInput(t, "firebase", "bye", owner.ID)); err != nil {
+	if _, err := repos.ExternalSubjects.Link(ctx, linkInput(t, "idp", "bye", owner.ID)); err != nil {
 		t.Fatalf("Link: %v", err)
 	}
-	if err := repos.ExternalSubjects.Unlink(ctx, "firebase", "bye"); err != nil {
+	if err := repos.ExternalSubjects.Unlink(ctx, "idp", "bye"); err != nil {
 		t.Fatalf("Unlink: %v", err)
 	}
-	requireExternalAbsent(t, repos, "firebase", "bye")
-	if err := repos.ExternalSubjects.Unlink(ctx, "firebase", "bye"); !errors.Is(err, sdk.ErrNotFound) {
+	requireExternalAbsent(t, repos, "idp", "bye")
+	if err := repos.ExternalSubjects.Unlink(ctx, "idp", "bye"); !errors.Is(err, sdk.ErrNotFound) {
 		t.Fatalf("second Unlink: err=%v, want sdk.ErrNotFound", err)
 	}
 	if _, err := repos.Users.Get(ctx, owner.ID); err != nil {
