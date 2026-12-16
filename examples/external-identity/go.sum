@@ -1,7 +1,7 @@
 github.com/coreos/go-oidc/v3 v3.17.0 h1:hWBGaQfbi0iVviX4ibC7bk8OKT5qNr4klBaCHVNvehc=
 github.com/coreos/go-oidc/v3 v3.17.0/go.mod h1:wqPbKFrVnE90vty060SB40FCJ8fTHTxSwyXJqZH+sI8=
-github.com/go-jose/go-jose/v4 v4.1.4 h1:moDMcTHmvE6Groj34emNPLs/qtYXRVcd6S7NHbHz3kA=
-github.com/go-jose/go-jose/v4 v4.1.4/go.mod h1:x4oUasVrzR7071A4TnHLGSPpNOm2a21K9Kf04k1rs08=
+github.com/go-jose/go-jose/v4 v4.1.6 h1:sNRkftxFJxwsILiQukqp5z83QBSmntVwmgRY7AqBDO4=
+github.com/go-jose/go-jose/v4 v4.1.6/go.mod h1:x4oUasVrzR7071A4TnHLGSPpNOm2a21K9Kf04k1rs08=
 github.com/gopernicus/gopernicus/integrations/authentication/auth0 v0.1.0 h1:YKsMpHtNNT2DjlMd0991VG6+gUM9SGxjHfTfyT9tTqo=
 github.com/gopernicus/gopernicus/integrations/authentication/auth0 v0.1.0/go.mod h1:Z4WxOEHGY2JpKmulF08/efkeUGvljv0ZaSn4V+U9x2E=
 github.com/gopernicus/gopernicus/integrations/cryptids/go-oidc v0.2.0 h1:WxUNx066/vaZYwZT+vuZOMy8clRGojE9srFv9pGWqV8=
