@@ -13,6 +13,7 @@ import (
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/messaging"
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/taxonomy"
 	"github.com/gopernicus/gopernicus/pockets/cms/internal/logic/entrysvc"
+	"github.com/gopernicus/gopernicus/pockets/cms/internal/logic/taxonomysvc"
 	"github.com/gopernicus/gopernicus/sdk/pkg/list"
 	"github.com/gopernicus/gopernicus/sdk/pkg/web"
 )
@@ -169,7 +170,7 @@ type fakeTaxo struct {
 	getSlugFn func(ctx context.Context, kind taxonomy.Kind, slug string) (taxonomy.Term, error)
 }
 
-func (f *fakeTaxo) CreateTerm(context.Context, taxonomy.Kind, string, string) (taxonomy.Term, error) {
+func (f *fakeTaxo) CreateTerm(context.Context, taxonomy.Kind, taxonomysvc.TermInput) (taxonomy.Term, error) {
 	return taxonomy.Term{}, nil
 }
 func (f *fakeTaxo) GetTerm(context.Context, string) (taxonomy.Term, error) {
@@ -187,7 +188,7 @@ func (f *fakeTaxo) ListTerms(ctx context.Context, kind taxonomy.Kind) ([]taxonom
 	}
 	return nil, nil
 }
-func (f *fakeTaxo) EditTerm(context.Context, string, string, string) (taxonomy.Term, error) {
+func (f *fakeTaxo) EditTerm(context.Context, string, taxonomysvc.TermInput) (taxonomy.Term, error) {
 	return taxonomy.Term{}, nil
 }
 func (f *fakeTaxo) DeleteTerm(context.Context, string) error { return nil }

@@ -29,6 +29,7 @@ import (
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/messaging"
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/taxonomy"
 	"github.com/gopernicus/gopernicus/pockets/cms/internal/logic/entrysvc"
+	"github.com/gopernicus/gopernicus/pockets/cms/internal/logic/taxonomysvc"
 	"github.com/gopernicus/gopernicus/sdk"
 	"github.com/gopernicus/gopernicus/sdk/capabilities/cacher"
 	"github.com/gopernicus/gopernicus/sdk/pkg/list"
@@ -78,10 +79,10 @@ type entryService interface {
 
 // termService is the slice of the taxonomy service the admin API uses.
 type termService interface {
-	CreateTerm(ctx context.Context, kind taxonomy.Kind, name, parentID string) (taxonomy.Term, error)
+	CreateTerm(ctx context.Context, kind taxonomy.Kind, in taxonomysvc.TermInput) (taxonomy.Term, error)
 	GetTerm(ctx context.Context, id string) (taxonomy.Term, error)
 	ListTerms(ctx context.Context, kind taxonomy.Kind) ([]taxonomy.Term, error)
-	EditTerm(ctx context.Context, id, name, parentID string) (taxonomy.Term, error)
+	EditTerm(ctx context.Context, id string, in taxonomysvc.TermInput) (taxonomy.Term, error)
 	DeleteTerm(ctx context.Context, id string) error
 }
 

@@ -56,6 +56,11 @@ func (f *fakeTerms) Update(ctx context.Context, id string, t taxonomy.Term) (tax
 	if _, ok := f.byID[id]; !ok {
 		return taxonomy.Term{}, sdk.ErrNotFound
 	}
+	for xid, ex := range f.byID {
+		if xid != id && ex.Kind == t.Kind && ex.Slug == t.Slug {
+			return taxonomy.Term{}, sdk.ErrAlreadyExists
+		}
+	}
 	f.byID[id] = t
 	return t, nil
 }
@@ -77,7 +82,7 @@ func TestService_Terms(t *testing.T) {
 	ctx := context.Background()
 	svc := NewService(newFakeTerms(), sdk.IDGenerator{}, clock(time.Date(2026, 6, 22, 0, 0, 0, 0, time.UTC)))
 
-	cat, err := svc.CreateTerm(ctx, taxonomy.KindCategory, "News & Updates", "")
+	cat, err := svc.CreateTerm(ctx, taxonomy.KindCategory, TermInput{Name: "News & Updates"})
 	if err != nil {
 		t.Fatalf("create category: %v", err)
 	}
@@ -86,7 +91,7 @@ func TestService_Terms(t *testing.T) {
 	}
 
 	// A tag may share the slug of a category (uniqueness is per-kind).
-	tag, err := svc.CreateTerm(ctx, taxonomy.KindTag, "News Updates", "parent-ignored")
+	tag, err := svc.CreateTerm(ctx, taxonomy.KindTag, TermInput{Name: "News Updates", ParentID: "parent-ignored"})
 	if err != nil {
 		t.Fatalf("create tag: %v", err)
 	}
@@ -105,9 +110,9 @@ func TestService_Terms(t *testing.T) {
 		t.Fatalf("list categories: %v %+v", err, cats)
 	}
 
-	// Edit.
-	edited, err := svc.EditTerm(ctx, cat.ID, "Announcements", "")
-	if err != nil || edited.Slug != "announcements" {
+	// Edit: a rename keeps the slug.
+	edited, err := svc.EditTerm(ctx, cat.ID, TermInput{Name: "Announcements"})
+	if err != nil || edited.Slug != "news-updates" || edited.Name != "Announcements" {
 		t.Fatalf("edit: %v %+v", err, edited)
 	}
 
@@ -124,16 +129,47 @@ func TestService_TermErrors(t *testing.T) {
 	ctx := context.Background()
 	svc := NewService(newFakeTerms(), sdk.IDGenerator{}, clock(time.Now()))
 
-	if _, err := svc.CreateTerm(ctx, taxonomy.Kind("bogus"), "x", ""); !errors.Is(err, sdk.ErrInvalidInput) {
+	if _, err := svc.CreateTerm(ctx, taxonomy.Kind("bogus"), TermInput{Name: "x"}); !errors.Is(err, sdk.ErrInvalidInput) {
 		t.Errorf("bad kind: %v", err)
 	}
-	if _, err := svc.CreateTerm(ctx, taxonomy.KindTag, "  ", ""); !errors.Is(err, sdk.ErrInvalidInput) {
+	if _, err := svc.CreateTerm(ctx, taxonomy.KindTag, TermInput{Name: "  "}); !errors.Is(err, sdk.ErrInvalidInput) {
 		t.Errorf("blank name: %v", err)
 	}
-	if _, err := svc.CreateTerm(ctx, taxonomy.KindTag, "Go", ""); err != nil {
+	if _, err := svc.CreateTerm(ctx, taxonomy.KindTag, TermInput{Name: "Go"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.CreateTerm(ctx, taxonomy.KindTag, "Go", ""); !errors.Is(err, sdk.ErrAlreadyExists) {
+	if _, err := svc.CreateTerm(ctx, taxonomy.KindTag, TermInput{Name: "Go"}); !errors.Is(err, sdk.ErrAlreadyExists) {
 		t.Errorf("dup slug per kind: %v", err)
+	}
+}
+
+func TestService_TermSlugIsStableAndExplicit(t *testing.T) {
+	ctx := context.Background()
+	svc := NewService(newFakeTerms(), sdk.IDGenerator{}, clock(time.Now()))
+
+	news, err := svc.CreateTerm(ctx, taxonomy.KindCategory, TermInput{Name: "News", Slug: "Latest News"})
+	if err != nil || news.Slug != "latest-news" {
+		t.Fatalf("create with slug: %v %+v", err, news)
+	}
+	renamed, err := svc.EditTerm(ctx, news.ID, TermInput{Name: "Updates"})
+	if err != nil || renamed.Slug != "latest-news" {
+		t.Fatalf("rename must keep slug: %v %+v", err, renamed)
+	}
+	moved, err := svc.EditTerm(ctx, news.ID, TermInput{Name: "Updates", Slug: "updates"})
+	if err != nil || moved.Slug != "updates" {
+		t.Fatalf("explicit slug: %v %+v", err, moved)
+	}
+	if _, err := svc.EditTerm(ctx, news.ID, TermInput{Name: "Updates", Slug: "!!!"}); !errors.Is(err, sdk.ErrInvalidInput) {
+		t.Errorf("unsluggable slug: %v", err)
+	}
+	other, err := svc.CreateTerm(ctx, taxonomy.KindCategory, TermInput{Name: "Events"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.EditTerm(ctx, other.ID, TermInput{Name: "Events", Slug: "updates"}); !errors.Is(err, sdk.ErrAlreadyExists) {
+		t.Errorf("taken slug: %v", err)
+	}
+	if _, err := svc.CreateTerm(ctx, taxonomy.KindTag, TermInput{Name: "x", Slug: "!!!"}); !errors.Is(err, sdk.ErrInvalidInput) {
+		t.Errorf("create unsluggable slug: %v", err)
 	}
 }

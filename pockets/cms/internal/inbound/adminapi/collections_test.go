@@ -17,6 +17,7 @@ import (
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/menus"
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/messaging"
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/taxonomy"
+	"github.com/gopernicus/gopernicus/pockets/cms/internal/logic/taxonomysvc"
 	"github.com/gopernicus/gopernicus/sdk"
 	"github.com/gopernicus/gopernicus/sdk/capabilities/cacher"
 )
@@ -46,13 +47,17 @@ func newFakes() *fakes {
 
 func (f *fakes) id(prefix string) string { f.n++; return fmt.Sprintf("%s%d", prefix, f.n) }
 
-func (f *fakes) CreateTerm(_ context.Context, kind taxonomy.Kind, name, parentID string) (taxonomy.Term, error) {
+func (f *fakes) CreateTerm(_ context.Context, kind taxonomy.Kind, in taxonomysvc.TermInput) (taxonomy.Term, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if name == "" {
+	if in.Name == "" {
 		return taxonomy.Term{}, fmt.Errorf("term name is required: %w", sdk.ErrInvalidInput)
 	}
-	t := taxonomy.Term{ID: f.id("t"), Kind: kind, Name: name, Slug: strings.ToLower(name), ParentID: parentID}
+	slug := strings.ToLower(in.Name)
+	if in.Slug != "" {
+		slug = in.Slug
+	}
+	t := taxonomy.Term{ID: f.id("t"), Kind: kind, Name: in.Name, Slug: slug, ParentID: in.ParentID}
 	f.terms[t.ID] = t
 	return t, nil
 }
@@ -79,14 +84,17 @@ func (f *fakes) ListTerms(_ context.Context, kind taxonomy.Kind) ([]taxonomy.Ter
 	return out, nil
 }
 
-func (f *fakes) EditTerm(_ context.Context, id, name, parentID string) (taxonomy.Term, error) {
+func (f *fakes) EditTerm(_ context.Context, id string, in taxonomysvc.TermInput) (taxonomy.Term, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	t, ok := f.terms[id]
 	if !ok {
 		return taxonomy.Term{}, sdk.ErrNotFound
 	}
-	t.Name, t.ParentID = name, parentID
+	t.Name, t.ParentID = in.Name, in.ParentID
+	if in.Slug != "" {
+		t.Slug = in.Slug
+	}
 	f.terms[id] = t
 	return t, nil
 }
@@ -334,8 +342,11 @@ func TestTerms(t *testing.T) {
 	if code := call(t, h, "GET", Prefix+"/terms?kind=tag", "", &page); code != http.StatusOK || page.Items == nil || len(page.Items) != 0 {
 		t.Fatalf("empty list = %d %+v (want [] not null)", code, page)
 	}
-	if code := call(t, h, "PUT", Prefix+"/terms/"+term.ID, `{"name":"Updates"}`, &term); code != http.StatusOK || term.Name != "Updates" {
-		t.Fatalf("update = %d %+v", code, term)
+	if code := call(t, h, "PUT", Prefix+"/terms/"+term.ID, `{"name":"Updates"}`, &term); code != http.StatusOK || term.Name != "Updates" || term.Slug != "news" {
+		t.Fatalf("update = %d %+v (a rename keeps the slug)", code, term)
+	}
+	if code := call(t, h, "PUT", Prefix+"/terms/"+term.ID, `{"name":"Updates","slug":"updates"}`, &term); code != http.StatusOK || term.Slug != "updates" {
+		t.Fatalf("update with slug = %d %+v", code, term)
 	}
 	var e struct{ Message string }
 	if code := call(t, h, "POST", Prefix+"/terms", `{"kind":"category","name":""}`, &e); code != http.StatusBadRequest || e.Message != "term name is required" {

@@ -6,17 +6,18 @@ import (
 	"net/http"
 
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/taxonomy"
+	"github.com/gopernicus/gopernicus/pockets/cms/internal/logic/taxonomysvc"
 	"github.com/gopernicus/gopernicus/sdk"
 	"github.com/gopernicus/gopernicus/sdk/pkg/web"
 )
 
 // taxonomyService is the narrow surface the taxonomy handlers consume.
 type taxonomyService interface {
-	CreateTerm(ctx context.Context, kind taxonomy.Kind, name, parentID string) (taxonomy.Term, error)
+	CreateTerm(ctx context.Context, kind taxonomy.Kind, in taxonomysvc.TermInput) (taxonomy.Term, error)
 	GetTerm(ctx context.Context, id string) (taxonomy.Term, error)
 	GetTermBySlug(ctx context.Context, kind taxonomy.Kind, slug string) (taxonomy.Term, error)
 	ListTerms(ctx context.Context, kind taxonomy.Kind) ([]taxonomy.Term, error)
-	EditTerm(ctx context.Context, id, name, parentID string) (taxonomy.Term, error)
+	EditTerm(ctx context.Context, id string, in taxonomysvc.TermInput) (taxonomy.Term, error)
 	DeleteTerm(ctx context.Context, id string) error
 }
 
@@ -69,7 +70,7 @@ func (h *TermHandlers) Create(w http.ResponseWriter, r *http.Request) {
 	name := r.PostForm.Get("name")
 	parentID := r.PostForm.Get("parent_id")
 
-	if _, err := h.svc.CreateTerm(r.Context(), kind, name, parentID); err != nil {
+	if _, err := h.svc.CreateTerm(r.Context(), kind, taxonomysvc.TermInput{Name: name, ParentID: parentID}); err != nil {
 		h.renderTermFormError(w, r, err, TermFormModel{
 			Heading: "New " + string(kind), Action: "/terms", Kind: string(kind), Name: name, ParentID: parentID,
 		})
@@ -104,7 +105,7 @@ func (h *TermHandlers) Update(w http.ResponseWriter, r *http.Request) {
 	name := r.PostForm.Get("name")
 	parentID := r.PostForm.Get("parent_id")
 
-	if _, err := h.svc.EditTerm(r.Context(), id, name, parentID); err != nil {
+	if _, err := h.svc.EditTerm(r.Context(), id, taxonomysvc.TermInput{Name: name, ParentID: parentID}); err != nil {
 		if errors.Is(err, sdk.ErrNotFound) {
 			h.renderError(w, r, err)
 			return

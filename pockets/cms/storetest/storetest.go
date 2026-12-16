@@ -584,6 +584,27 @@ func testTermsUniqueness(t *testing.T, repos cms.Repositories) {
 	if _, err := repo.Create(ctx, t3); err != nil {
 		t.Errorf("Create same slug different kind: err=%v, want nil", err)
 	}
+
+	// Update onto a taken (kind,slug) collides too, and leaves the term as it was.
+	t4, _ := taxonomy.NewTerm(ids, taxonomy.KindCategory, "Other", "", suiteBase)
+	other, err := repo.Create(ctx, t4)
+	if err != nil {
+		t.Fatalf("Create other: %v", err)
+	}
+	moved := other
+	moved.Slug = "duplicate"
+	if _, err := repo.Update(ctx, other.ID, moved); !errors.Is(err, sdk.ErrAlreadyExists) {
+		t.Errorf("Update onto taken (kind,slug): err=%v, want ErrAlreadyExists", err)
+	}
+	if got, err := repo.Get(ctx, other.ID); err != nil || got.Slug != "other" {
+		t.Errorf("after colliding Update: slug=%q err=%v, want unchanged \"other\"", got.Slug, err)
+	}
+	// Keeping its own slug is not a collision.
+	renamed := other
+	renamed.Name = "Other Renamed"
+	if _, err := repo.Update(ctx, other.ID, renamed); err != nil {
+		t.Errorf("Update keeping own slug: err=%v, want nil", err)
+	}
 }
 
 func testTermsListByKind(t *testing.T, repos cms.Repositories) {

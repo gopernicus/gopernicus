@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/taxonomy"
+	"github.com/gopernicus/gopernicus/pockets/cms/internal/logic/taxonomysvc"
 	"github.com/gopernicus/gopernicus/sdk/pkg/web"
 )
 
@@ -19,11 +20,19 @@ type termJSON struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// termInput is a term write. Kind is read on create only.
+// termInput is a term write. Kind is read on create only. An omitted or empty
+// slug derives it from the name on create and keeps the current slug on
+// update, so a rename never moves the term's public URL.
 type termInput struct {
 	Kind     string `json:"kind"`
 	Name     string `json:"name"`
 	ParentID string `json:"parent_id"`
+	Slug     string `json:"slug"`
+}
+
+// toTermInput maps the wire shape onto the service input.
+func (in termInput) toTermInput() taxonomysvc.TermInput {
+	return taxonomysvc.TermInput{Name: in.Name, ParentID: in.ParentID, Slug: in.Slug}
 }
 
 // listTerms answers GET terms?kind=category|tag.
@@ -53,7 +62,7 @@ func (h *handlers) createTerm(w http.ResponseWriter, r *http.Request) {
 		web.RespondJSONError(w, web.ErrBadRequest("kind must be category or tag"))
 		return
 	}
-	t, err := h.terms.CreateTerm(r.Context(), kind, in.Name, in.ParentID)
+	t, err := h.terms.CreateTerm(r.Context(), kind, in.toTermInput())
 	if err != nil {
 		respondError(w, err)
 		return
@@ -71,14 +80,15 @@ func (h *handlers) getTerm(w http.ResponseWriter, r *http.Request) {
 	_ = web.RespondJSONOK(w, toTermJSON(t))
 }
 
-// updateTerm answers PUT terms/{id}: name and parent (a term's kind is fixed).
+// updateTerm answers PUT terms/{id}: name, parent and slug (a term's kind is
+// fixed).
 func (h *handlers) updateTerm(w http.ResponseWriter, r *http.Request) {
 	in, err := web.DecodeJSON[termInput](r)
 	if err != nil {
 		web.RespondJSONError(w, web.ErrValidation(err))
 		return
 	}
-	t, err := h.terms.EditTerm(r.Context(), r.PathValue("id"), in.Name, in.ParentID)
+	t, err := h.terms.EditTerm(r.Context(), r.PathValue("id"), in.toTermInput())
 	if err != nil {
 		respondError(w, err)
 		return

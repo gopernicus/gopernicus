@@ -14,6 +14,16 @@ import (
 // Clock returns the current time. Injected so tests can pin timestamps.
 type Clock func() time.Time
 
+// TermInput is a term write.
+type TermInput struct {
+	Name     string
+	ParentID string // categories only
+	// Slug sets the term's URL slug explicitly. Empty derives it from Name on
+	// create and keeps the current slug on edit, so a rename never moves the
+	// term's public URL.
+	Slug string
+}
+
 // Service implements the taxonomy use cases over a taxonomy.TermRepository.
 type Service struct {
 	terms taxonomy.TermRepository
@@ -33,10 +43,15 @@ func NewService(terms taxonomy.TermRepository, ids sdk.IDGenerator, clock Clock)
 }
 
 // CreateTerm validates and persists a new term.
-func (s *Service) CreateTerm(ctx context.Context, kind taxonomy.Kind, name, parentID string) (taxonomy.Term, error) {
-	t, err := taxonomy.NewTerm(s.ids, kind, name, parentID, s.clock())
+func (s *Service) CreateTerm(ctx context.Context, kind taxonomy.Kind, in TermInput) (taxonomy.Term, error) {
+	t, err := taxonomy.NewTerm(s.ids, kind, in.Name, in.ParentID, s.clock())
 	if err != nil {
 		return taxonomy.Term{}, err
+	}
+	if in.Slug != "" {
+		if err := t.SetSlug(in.Slug); err != nil {
+			return taxonomy.Term{}, err
+		}
 	}
 	return s.terms.Create(ctx, t)
 }
@@ -57,13 +72,18 @@ func (s *Service) ListTerms(ctx context.Context, kind taxonomy.Kind) ([]taxonomy
 }
 
 // EditTerm loads the term, applies the edit, and persists it.
-func (s *Service) EditTerm(ctx context.Context, id, name, parentID string) (taxonomy.Term, error) {
+func (s *Service) EditTerm(ctx context.Context, id string, in TermInput) (taxonomy.Term, error) {
 	t, err := s.terms.Get(ctx, id)
 	if err != nil {
 		return taxonomy.Term{}, err
 	}
-	if err := t.ApplyEdit(name, parentID, s.clock()); err != nil {
+	if err := t.ApplyEdit(in.Name, in.ParentID, s.clock()); err != nil {
 		return taxonomy.Term{}, err
+	}
+	if in.Slug != "" {
+		if err := t.SetSlug(in.Slug); err != nil {
+			return taxonomy.Term{}, err
+		}
 	}
 	return s.terms.Update(ctx, id, t)
 }

@@ -57,8 +57,9 @@ func NewTerm(ids sdk.IDGenerator, kind Kind, name, parentID string, now time.Tim
 	}, nil
 }
 
-// ApplyEdit updates the mutable fields in place, re-slugifies, and bumps
-// UpdatedAt. A term may not be its own parent; tags stay flat.
+// ApplyEdit updates the mutable fields in place and bumps UpdatedAt. The slug
+// is kept: a rename never moves a term's public URL (SetSlug does that). A term
+// may not be its own parent; tags stay flat.
 func (t *Term) ApplyEdit(name, parentID string, now time.Time) error {
 	name = strings.TrimSpace(name)
 	if err := validate(t.Kind, name); err != nil {
@@ -73,9 +74,19 @@ func (t *Term) ApplyEdit(name, parentID string, now time.Time) error {
 	}
 
 	t.Name = name
-	t.Slug = sdk.Slugify(name)
 	t.ParentID = parentID
 	t.UpdatedAt = now.UTC()
+	return nil
+}
+
+// SetSlug sets the slug explicitly, slugified. A slug with no letter or digit
+// wraps sdk.ErrInvalidInput.
+func (t *Term) SetSlug(slug string) error {
+	s := sdk.Slugify(slug)
+	if s == "" {
+		return fmt.Errorf("slug must contain at least one alphanumeric character: %w", sdk.ErrInvalidInput)
+	}
+	t.Slug = s
 	return nil
 }
 

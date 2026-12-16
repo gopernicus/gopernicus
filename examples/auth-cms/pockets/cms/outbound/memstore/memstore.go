@@ -258,6 +258,11 @@ func (r termRepo) Update(_ context.Context, id string, t taxonomy.Term) (taxonom
 	if _, ok := r.terms[id]; !ok {
 		return taxonomy.Term{}, sdk.ErrNotFound
 	}
+	for xid, ex := range r.terms {
+		if xid != id && ex.Kind == t.Kind && ex.Slug == t.Slug {
+			return taxonomy.Term{}, sdk.ErrAlreadyExists
+		}
+	}
 	r.terms[id] = t
 	return t, nil
 }
