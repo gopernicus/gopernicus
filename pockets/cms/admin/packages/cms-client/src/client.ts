@@ -1,0 +1,189 @@
+import { CLIENT_CONTRACT, compareContract, type ContractFit } from "./contract.ts";
+import { CmsApiError } from "./errors.ts";
+import type {
+  Asset,
+  Draft,
+  Entry,
+  EntryInput,
+  EntryStatus,
+  EntrySummary,
+  ErrorBody,
+  Inquiry,
+  Items,
+  Menu,
+  MenuDetail,
+  MenuItem,
+  MenuItemInput,
+  Page,
+  Schema,
+  Term,
+  TermInput,
+} from "./types.ts";
+
+/** The path the admin API mounts at when the host keeps the default admin path. */
+export const DEFAULT_BASE_URL = "/admin/api";
+
+export interface ClientOptions {
+  /** Where the admin API lives; default "/admin/api". No trailing slash needed. */
+  baseUrl?: string;
+  /** The fetch to use; default globalThis.fetch. */
+  fetch?: typeof fetch;
+  /**
+   * Called on a 401 or 403, before the request rejects, so the admin can
+   * send the editor to log in. The error still rejects.
+   */
+  onUnauthorized?: (error: CmsApiError) => void;
+}
+
+export interface EntryListQuery {
+  /** The content type's slug. Required: the server lists one type at a time. */
+  type: string;
+  status?: EntryStatus;
+  /** Case-insensitive title search. */
+  q?: string;
+  /** "field" or "field:asc|desc", from the server's allow-list. */
+  order?: string;
+  cursor?: string;
+  limit?: number;
+}
+
+export interface ContractCheck {
+  server: string;
+  client: string;
+  fit: ContractFit;
+}
+
+export type Client = ReturnType<typeof createClient>;
+
+/** Creates a client for the cms admin JSON API. */
+export function createClient(options: ClientOptions = {}) {
+  const base = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
+  const doFetch = options.fetch ?? globalThis.fetch.bind(globalThis);
+
+  async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const init: RequestInit = { method, credentials: "same-origin", headers: { Accept: "application/json" } };
+    if (body instanceof FormData) {
+      // fetch sets the multipart content type and its boundary.
+      init.body = body;
+    } else if (method !== "GET") {
+      // The server refuses any write, bodiless POST and DELETE included,
+      // without a JSON content type: a cross-site form can never send one.
+      init.headers = { Accept: "application/json", "Content-Type": "application/json" };
+      if (body !== undefined) init.body = JSON.stringify(body);
+    }
+    const res = await doFetch(base + path, init);
+    if (!res.ok) {
+      const err = new CmsApiError(res.status, await errorBody(res));
+      if ((res.status === 401 || res.status === 403) && options.onUnauthorized) {
+        options.onUnauthorized(err);
+      }
+      throw err;
+    }
+    if (res.status === 204) return undefined as T;
+    return (await res.json()) as T;
+  }
+
+  const get = <T>(path: string) => call<T>("GET", path);
+  const id = encodeURIComponent;
+
+  return {
+    schema: () => get<Schema>("/schema"),
+
+    /** Reads the server's contract and compares it with this client's. */
+    async checkContract(): Promise<ContractCheck> {
+      const { contract } = await get<Schema>("/schema");
+      return { server: contract, client: CLIENT_CONTRACT, fit: compareContract(contract) };
+    },
+
+    entries: {
+      list: (query: EntryListQuery) => get<Page<EntrySummary>>("/entries" + search(query)),
+      get: (entryId: string) => get<Entry>(`/entries/${id(entryId)}`),
+      create: (input: EntryInput & { type: string }) => call<Entry>("POST", "/entries", input),
+      update: (entryId: string, input: EntryInput) => call<Entry>("PUT", `/entries/${id(entryId)}`, input),
+      remove: (entryId: string) => call<void>("DELETE", `/entries/${id(entryId)}`),
+      publish: (entryId: string) => call<Entry>("POST", `/entries/${id(entryId)}/publish`),
+      unpublish: (entryId: string) => call<Entry>("POST", `/entries/${id(entryId)}/unpublish`),
+    },
+
+    /** The working copy. These routes exist only when the host wires drafts. */
+    drafts: {
+      /**
+       * The saved draft, or null on a 404: the entry has no draft, or no
+       * longer exists. Entry.has_draft says whether to ask.
+       */
+      async get(entryId: string): Promise<Draft | null> {
+        try {
+          return await get<Draft>(`/entries/${id(entryId)}/draft`);
+        } catch (e) {
+          if (e instanceof CmsApiError && e.status === 404) return null;
+          throw e;
+        }
+      },
+      save: (entryId: string, input: EntryInput) => call<Draft>("PUT", `/entries/${id(entryId)}/draft`, input),
+      discard: (entryId: string) => call<void>("DELETE", `/entries/${id(entryId)}/draft`),
+    },
+
+    singletons: {
+      get: (type: string) => get<Entry>(`/singletons/${id(type)}`),
+      save: (type: string, input: EntryInput) => call<Entry>("PUT", `/singletons/${id(type)}`, input),
+    },
+
+    terms: {
+      list: (kind?: string) => get<Items<Term>>("/terms" + search({ kind })),
+      get: (termId: string) => get<Term>(`/terms/${id(termId)}`),
+      create: (input: TermInput & { kind: string }) => call<Term>("POST", "/terms", input),
+      update: (termId: string, input: TermInput) => call<Term>("PUT", `/terms/${id(termId)}`, input),
+      remove: (termId: string) => call<void>("DELETE", `/terms/${id(termId)}`),
+    },
+
+    menus: {
+      list: () => get<Items<Menu>>("/menus"),
+      get: (menuId: string) => get<MenuDetail>(`/menus/${id(menuId)}`),
+      create: (name: string) => call<Menu>("POST", "/menus", { name }),
+      rename: (menuId: string, name: string) => call<Menu>("PUT", `/menus/${id(menuId)}`, { name }),
+      remove: (menuId: string) => call<void>("DELETE", `/menus/${id(menuId)}`),
+      addItem: (menuId: string, input: MenuItemInput) => call<MenuItem>("POST", `/menus/${id(menuId)}/items`, input),
+      updateItem: (itemId: string, input: MenuItemInput) => call<MenuItem>("PUT", `/menu-items/${id(itemId)}`, input),
+      removeItem: (itemId: string) => call<void>("DELETE", `/menu-items/${id(itemId)}`),
+    },
+
+    media: {
+      list: () => get<Items<Asset>>("/media"),
+      get: (assetId: string) => get<Asset>(`/media/${id(assetId)}`),
+      /** Uploads one file. The server sniffs its type and measures images. */
+      upload(file: Blob, filename?: string): Promise<Asset> {
+        const form = new FormData();
+        form.append("file", file, filename ?? (file instanceof File ? file.name : "upload"));
+        return call<Asset>("POST", "/media", form);
+      },
+      updateAlt: (assetId: string, alt: string) => call<Asset>("PUT", `/media/${id(assetId)}`, { alt }),
+      remove: (assetId: string) => call<void>("DELETE", `/media/${id(assetId)}`),
+    },
+
+    inquiries: {
+      list: () => get<Items<Inquiry>>("/inquiries"),
+    },
+  };
+}
+
+function search(params: object): string {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== "") q.set(k, String(v));
+  }
+  const s = q.toString();
+  return s === "" ? "" : "?" + s;
+}
+
+async function errorBody(res: Response): Promise<ErrorBody> {
+  const text = await res.text();
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (parsed !== null && typeof parsed === "object" && typeof (parsed as ErrorBody).message === "string") {
+      return parsed as ErrorBody;
+    }
+  } catch {
+    // Not JSON: a proxy or the gate answered. Fall through.
+  }
+  return { message: text.trim() || res.statusText || `HTTP ${res.status}` };
+}

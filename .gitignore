@@ -36,3 +36,8 @@ go.work.sum
 
 # plans are maintainer-local (under .claude/plans/); never commit a plans/ tree
 /plans/
+
+# cms admin packages (pnpm workspace) — sources and lockfile stay tracked.
+pockets/cms/admin/node_modules/
+pockets/cms/admin/packages/*/node_modules/
+pockets/cms/admin/packages/*/dist/

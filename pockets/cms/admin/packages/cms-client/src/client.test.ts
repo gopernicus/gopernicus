@@ -1,0 +1,139 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createClient } from "./client.ts";
+import { CmsApiError } from "./errors.ts";
+
+interface Seen {
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body: BodyInit | null | undefined;
+  credentials: RequestCredentials | undefined;
+}
+
+// fakeFetch records each request and answers with the next queued response.
+function fakeFetch(...responses: Response[]) {
+  const seen: Seen[] = [];
+  const fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    seen.push({
+      url: String(input),
+      method: init?.method ?? "GET",
+      headers: (init?.headers ?? {}) as Record<string, string>,
+      body: init?.body,
+      credentials: init?.credentials,
+    });
+    const next = responses.shift();
+    if (next === undefined) throw new Error("unexpected request " + String(input));
+    return next;
+  };
+  return { fetch: fetch as typeof globalThis.fetch, seen };
+}
+
+const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+test("requests carry the base URL, method, JSON body and same-origin credentials", async () => {
+  const { fetch, seen } = fakeFetch(json(201, { id: "e1" }), json(200, { id: "e1" }), new Response(null, { status: 204 }));
+  const c = createClient({ baseUrl: "/studio/api/", fetch });
+
+  await c.entries.create({ type: "article", title: "Hello" });
+  await c.entries.publish("e1");
+  assert.equal(await c.entries.remove("e/1"), undefined);
+
+  assert.deepEqual(
+    seen.map((s) => [s.method, s.url]),
+    [
+      ["POST", "/studio/api/entries"],
+      ["POST", "/studio/api/entries/e1/publish"],
+      ["DELETE", "/studio/api/entries/e%2F1"],
+    ],
+  );
+  assert.equal(seen[0]?.headers["Content-Type"], "application/json");
+  assert.equal(seen[0]?.body, JSON.stringify({ type: "article", title: "Hello" }));
+  // The server's guard refuses a write without a JSON content type, bodiless or not.
+  assert.equal(seen[1]?.headers["Content-Type"], "application/json");
+  assert.equal(seen[1]?.body, undefined);
+  assert.equal(seen[2]?.headers["Content-Type"], "application/json");
+  assert.ok(seen.every((s) => s.credentials === "same-origin"));
+});
+
+test("reads send no content type", async () => {
+  const { fetch, seen } = fakeFetch(json(200, { contract: "0.1", types: [], blocks: [], kinds: [] }));
+  await createClient({ fetch }).schema();
+  assert.equal(seen[0]?.method, "GET");
+  assert.equal(seen[0]?.headers["Content-Type"], undefined);
+});
+
+test("entries.list encodes only the parameters given", async () => {
+  const { fetch, seen } = fakeFetch(json(200, { items: [] }), json(200, { items: [] }));
+  const c = createClient({ fetch });
+
+  await c.entries.list({ type: "article" });
+  await c.entries.list({ type: "page", status: "draft", q: "50% off", cursor: "abc", limit: 20 });
+
+  assert.equal(seen[0]?.url, "/admin/api/entries?type=article");
+  assert.equal(seen[1]?.url, "/admin/api/entries?type=page&status=draft&q=50%25+off&cursor=abc&limit=20");
+});
+
+test("a JSON error body becomes a CmsApiError with its fields", async () => {
+  const { fetch } = fakeFetch(
+    json(400, { message: "title is required", code: "invalid", fields: [{ field: "title", message: "required" }] }),
+  );
+  const c = createClient({ fetch });
+
+  await assert.rejects(c.entries.update("e1", { title: "" }), (e: unknown) => {
+    assert.ok(e instanceof CmsApiError);
+    assert.equal(e.status, 400);
+    assert.equal(e.message, "title is required");
+    assert.equal(e.code, "invalid");
+    assert.deepEqual(e.fields, [{ field: "title", message: "required" }]);
+    return true;
+  });
+});
+
+test("a non-JSON error body keeps its text", async () => {
+  const { fetch } = fakeFetch(new Response("upstream timed out\n", { status: 502 }));
+  await assert.rejects(createClient({ fetch }).schema(), { name: "CmsApiError", status: 502, message: "upstream timed out" });
+});
+
+test("401 and 403 call onUnauthorized and still reject", async () => {
+  const { fetch } = fakeFetch(json(401, { message: "unauthorized" }), json(403, { message: "forbidden" }), json(404, { message: "not found" }));
+  const statuses: number[] = [];
+  const c = createClient({ fetch, onUnauthorized: (e) => statuses.push(e.status) });
+
+  await assert.rejects(c.schema(), { status: 401 });
+  await assert.rejects(c.schema(), { status: 403 });
+  await assert.rejects(c.entries.get("x"), { status: 404 });
+  assert.deepEqual(statuses, [401, 403]);
+});
+
+test("drafts.get answers null on 404 and rejects otherwise", async () => {
+  const { fetch, seen } = fakeFetch(json(404, { message: "not found" }), json(500, { message: "internal" }));
+  const c = createClient({ fetch });
+
+  assert.equal(await c.drafts.get("e1"), null);
+  await assert.rejects(c.drafts.get("e1"), { status: 500 });
+  assert.equal(seen[0]?.url, "/admin/api/entries/e1/draft");
+});
+
+test("media.upload sends one multipart file part and no JSON content type", async () => {
+  const { fetch, seen } = fakeFetch(json(201, { id: "a1" }));
+  const c = createClient({ fetch });
+
+  await c.media.upload(new Blob(["png bytes"], { type: "image/png" }), "photo.png");
+
+  const body = seen[0]?.body;
+  assert.ok(body instanceof FormData);
+  const file = body.get("file");
+  assert.ok(file instanceof File);
+  assert.equal(file.name, "photo.png");
+  assert.equal(seen[0]?.headers["Content-Type"], undefined, "fetch sets the multipart boundary");
+});
+
+test("checkContract compares the schema's contract with the client's", async () => {
+  const { fetch } = fakeFetch(json(200, { contract: "0.1", types: [], blocks: [], kinds: [] }), json(200, { contract: "0.2", types: [], blocks: [], kinds: [] }));
+  const c = createClient({ fetch });
+
+  assert.deepEqual(await c.checkContract(), { server: "0.1", client: "0.1", fit: "match" });
+  assert.equal((await c.checkContract()).fit, "major");
+});

@@ -1,0 +1,231 @@
+// The admin JSON API's wire shapes, field for field from the Go adapter
+// (pockets/cms/internal/inbound/adminapi). Names stay snake_case so these
+// types are the contract itself. Times are RFC 3339 strings.
+
+/** A JSON value whose shape the field's kind decides. */
+export type JsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | JsonValue[]
+  | { [key: string]: JsonValue };
+
+export type EntryStatus = "draft" | "published";
+
+export interface Option {
+  value: string;
+  label: string;
+}
+
+export interface Field {
+  key: string;
+  label: string;
+  kind: string;
+  required: boolean;
+  rel_to?: string;
+  help?: string;
+  fields?: Field[];
+  blocks?: string[];
+  options?: Option[];
+}
+
+export interface ContentType {
+  slug: string;
+  singular: string;
+  plural: string;
+  hierarchical: boolean;
+  routable: boolean;
+  singleton: boolean;
+  templates: string[];
+  fields: Field[];
+}
+
+export interface BlockDef {
+  type: string;
+  label: string;
+  help?: string;
+  fields: Field[];
+}
+
+export interface Kind {
+  name: string;
+  /** True when a plugin, not the cms core, registered the kind. */
+  plugin: boolean;
+}
+
+/** GET schema: the registry the admin renders forms from. */
+export interface Schema {
+  contract: string;
+  types: ContentType[];
+  blocks: BlockDef[];
+  kinds: Kind[];
+}
+
+export interface Entry {
+  id: string;
+  type: string;
+  slug: string;
+  title: string;
+  status: EntryStatus;
+  excerpt: string;
+  author: string;
+  template: string;
+  parent_id: string;
+  menu_order: number;
+  /** A richtext document, or null when the entry has no body. */
+  body: JsonValue;
+  fields: Record<string, JsonValue>;
+  term_ids: string[];
+  published_at: string | null;
+  created_at: string;
+  updated_at: string;
+  /** True when a saved working copy differs from the live entry. */
+  has_draft: boolean;
+}
+
+/** One row of an entry list. */
+export interface EntrySummary {
+  id: string;
+  type: string;
+  slug: string;
+  title: string;
+  status: EntryStatus;
+  published_at: string | null;
+  updated_at: string;
+}
+
+/** The body of POST entries, PUT entries/{id}, PUT singletons and PUT drafts. */
+export interface EntryInput {
+  type?: string;
+  title: string;
+  /**
+   * The URL slug. Omitted or empty derives it from the title on create and
+   * keeps the current slug on update, so a title edit never moves a URL.
+   */
+  slug?: string;
+  excerpt?: string;
+  body?: JsonValue;
+  author?: string;
+  status?: EntryStatus;
+  template?: string;
+  parent_id?: string;
+  menu_order?: number;
+  fields?: Record<string, JsonValue>;
+  term_ids?: string[];
+}
+
+/** An entry's saved working copy. */
+export interface Draft {
+  entry_id: string;
+  title: string;
+  /** The slug publishing the draft gives the entry. */
+  slug: string;
+  excerpt: string;
+  author: string;
+  template: string;
+  parent_id: string;
+  menu_order: number;
+  body: JsonValue;
+  fields: Record<string, JsonValue>;
+  term_ids: string[];
+  updated_at: string;
+}
+
+/** A cursor-paged list. */
+export interface Page<T> {
+  items: T[];
+  next_cursor?: string;
+  has_more?: boolean;
+  has_prev?: boolean;
+  previous_cursor?: string;
+  total?: number;
+}
+
+/** An unpaged collection, shaped like a page. */
+export interface Items<T> {
+  items: T[];
+}
+
+export interface Term {
+  id: string;
+  kind: string;
+  slug: string;
+  name: string;
+  parent_id: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TermInput {
+  kind?: string;
+  name: string;
+  parent_id?: string;
+  /** Omitted or empty derives it from the name on create and keeps the current slug on update. */
+  slug?: string;
+}
+
+export interface Menu {
+  id: string;
+  name: string;
+  slug: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MenuItem {
+  id: string;
+  menu_id: string;
+  label: string;
+  url: string;
+  parent_id: string;
+  position: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MenuDetail extends Menu {
+  items: MenuItem[];
+}
+
+export interface MenuItemInput {
+  label: string;
+  url: string;
+  parent_id?: string;
+  position?: number;
+}
+
+export interface Asset {
+  id: string;
+  filename: string;
+  content_type: string;
+  size: number;
+  alt: string;
+  /** Pixel width; 0 when the asset is not an image the server could measure. */
+  width: number;
+  height: number;
+  url: string;
+  created_at: string;
+}
+
+export interface Inquiry {
+  id: string;
+  name: string;
+  email: string;
+  message: string;
+  created_at: string;
+}
+
+export interface FieldError {
+  field: string;
+  message: string;
+  code?: string;
+}
+
+/** The body of every non-2xx JSON response. */
+export interface ErrorBody {
+  message: string;
+  code?: string;
+  fields?: FieldError[];
+  current_updated_at?: string;
+}

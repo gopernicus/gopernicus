@@ -1,0 +1,60 @@
+# Advisory CI for the cms admin packages (pockets/cms/admin, a pnpm
+# workspace, not a Go module): install from the lockfile with no install
+# scripts, type-check, test, build.
+#
+# Advisory by owner ruling: the repository ruleset on `main` requires only
+# "check" and "vuln" (see check.yml), so this job's "admin" context reports
+# and never blocks a merge. Making it required means adding "admin" to the
+# ruleset in the same change.
+name: admin
+
+on:
+  pull_request:
+    paths:
+      - "pockets/cms/admin/**"
+      - ".github/workflows/admin.yml"
+  push:
+    branches: [main]
+    paths:
+      - "pockets/cms/admin/**"
+      - ".github/workflows/admin.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: admin-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: pockets/cms/admin
+
+jobs:
+  admin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+        with:
+          version: 11.8.0
+          run_install: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: pockets/cms/admin/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Type-check
+        run: pnpm typecheck
+
+      - name: Test
+        run: pnpm test
+
+      - name: Build
+        run: pnpm build
