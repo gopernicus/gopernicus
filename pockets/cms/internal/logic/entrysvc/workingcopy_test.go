@@ -133,6 +133,49 @@ func TestWorkingCopy_PublishAppliesTheDraft(t *testing.T) {
 	assertContentEvent(t, rb.last(), "content.published", e.ID)
 }
 
+func TestWorkingCopy_DraftSlug(t *testing.T) {
+	ctx := context.Background()
+	svc, repo, _, revs, e := wcService(t)
+	rating := content.Fields{"rating": {Kind: content.KindNumber, Raw: "4"}}
+
+	// A retitled draft keeps the live slug through preview and publish.
+	if _, err := svc.SaveDraft(ctx, e.ID, Input{Title: "Retitled", Fields: rating}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if wc, _ := svc.WorkingCopy(ctx, e.ID); wc.Slug != "live-title" {
+		t.Errorf("preview slug = %q, want the live slug", wc.Slug)
+	}
+	if got, err := svc.Publish(ctx, e.ID); err != nil || got.Slug != "live-title" {
+		t.Fatalf("publish retitled: slug=%q err=%v", got.Slug, err)
+	}
+
+	// A draft's explicit slug shows in preview and lands on publish.
+	if _, err := svc.SaveDraft(ctx, e.ID, Input{Title: "Retitled", Slug: "New Home", Fields: rating}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if live := repo.entries[e.ID]; live.Slug != "live-title" {
+		t.Errorf("autosave moved the live slug to %q", live.Slug)
+	}
+	if wc, _ := svc.WorkingCopy(ctx, e.ID); wc.Slug != "new-home" {
+		t.Errorf("preview slug = %q, want new-home", wc.Slug)
+	}
+	if got, err := svc.Publish(ctx, e.ID); err != nil || got.Slug != "new-home" {
+		t.Fatalf("publish with slug: slug=%q err=%v", got.Slug, err)
+	}
+	var snap snapshot
+	if err := json.Unmarshal([]byte(revs.revs[len(revs.revs)-1].Snapshot), &snap); err != nil || snap.Slug != "new-home" {
+		t.Errorf("revision snapshot slug = %q (err %v)", snap.Slug, err)
+	}
+
+	// An unsluggable draft slug saves (autosave is lenient) but never publishes.
+	if _, err := svc.SaveDraft(ctx, e.ID, Input{Title: "Retitled", Slug: "!!!", Fields: rating}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Publish(ctx, e.ID); !errors.Is(err, sdk.ErrInvalidInput) {
+		t.Errorf("publish unsluggable slug: err=%v, want ErrInvalidInput", err)
+	}
+}
+
 func TestWorkingCopy_InvalidDraftDoesNotPublish(t *testing.T) {
 	ctx := context.Background()
 	svc, repo, drafts, revs, e := wcService(t)

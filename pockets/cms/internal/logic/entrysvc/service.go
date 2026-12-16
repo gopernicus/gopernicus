@@ -30,7 +30,11 @@ type Clock func() time.Time
 // capability. Body is a rich-text document (JSON) or plain text, which is
 // lifted to one; it is always stored as canonical document JSON.
 type Input struct {
-	Title     string
+	Title string
+	// Slug, when set, is the entry's URL slug (slugified). Empty derives it
+	// from Title on create and keeps the current slug on edit, so a title edit
+	// never moves a published URL. Singletons always take the type's slug.
+	Slug      string
 	Excerpt   string
 	Body      string
 	Author    string
@@ -97,6 +101,11 @@ func (s *Service) Create(ctx context.Context, typeSlug string, in Input) (conten
 	if err != nil {
 		return content.Entry{}, err
 	}
+	if in.Slug != "" {
+		if err := e.SetSlug(in.Slug); err != nil {
+			return content.Entry{}, err
+		}
+	}
 	if ct.Singleton {
 		e.Slug = ct.Slug
 	}
@@ -145,6 +154,11 @@ func (s *Service) edit(ctx context.Context, id string, in Input) (content.Entry,
 	}
 	if err := e.ApplyEdit(in.Title, in.Excerpt, body, in.Author, in.Status, in.Template, s.clock()); err != nil {
 		return content.Entry{}, err
+	}
+	if in.Slug != "" {
+		if err := e.SetSlug(in.Slug); err != nil {
+			return content.Entry{}, err
+		}
 	}
 	if ct.Singleton {
 		e.Slug = ct.Slug

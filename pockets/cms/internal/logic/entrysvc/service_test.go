@@ -37,6 +37,11 @@ func (r *fakeRepo) Update(_ context.Context, id string, e content.Entry) (conten
 	if _, ok := r.entries[id]; !ok {
 		return content.Entry{}, sdk.ErrNotFound
 	}
+	for xid, ex := range r.entries {
+		if xid != id && ex.Type == e.Type && ex.Slug == e.Slug {
+			return content.Entry{}, sdk.ErrAlreadyExists
+		}
+	}
 	r.entries[id] = e
 	return e, nil
 }
@@ -227,6 +232,39 @@ func TestService_EditReplacesFields(t *testing.T) {
 	}
 	if _, ok := edited.Fields["subtitle"]; ok {
 		t.Fatal("edit should have dropped the omitted optional subtitle")
+	}
+}
+
+func TestService_SlugIsStableAndExplicit(t *testing.T) {
+	repo := newFakeRepo()
+	svc := NewService(repo, testRegistry(t), sdk.IDGenerator{}, fixedClock())
+	ctx := context.Background()
+	f := content.Fields{"rating": {Raw: "1"}}
+
+	e, err := svc.Create(ctx, "article", Input{Title: "Spring Drive", Fields: f})
+	if err != nil || e.Slug != "spring-drive" {
+		t.Fatalf("create: slug=%q err=%v", e.Slug, err)
+	}
+	// A title edit keeps the slug, so a published URL never moves.
+	e, err = svc.Edit(ctx, e.ID, Input{Title: "Spring Drive 2027", Fields: f})
+	if err != nil || e.Slug != "spring-drive" || e.Title != "Spring Drive 2027" {
+		t.Fatalf("retitle: slug=%q title=%q err=%v, want slug kept", e.Slug, e.Title, err)
+	}
+	// An explicit slug changes it, slugified.
+	e, err = svc.Edit(ctx, e.ID, Input{Title: "Spring Drive 2027", Slug: "Spring Drive 2027!", Fields: f})
+	if err != nil || e.Slug != "spring-drive-2027" {
+		t.Fatalf("explicit slug: slug=%q err=%v", e.Slug, err)
+	}
+	if _, err := svc.Edit(ctx, e.ID, Input{Title: "x", Slug: "!!!", Fields: f}); !errors.Is(err, sdk.ErrInvalidInput) {
+		t.Fatalf("unsluggable slug: err=%v, want ErrInvalidInput", err)
+	}
+	// Create takes an explicit slug too; a taken one collides.
+	c, err := svc.Create(ctx, "article", Input{Title: "Anything", Slug: "chosen", Fields: f})
+	if err != nil || c.Slug != "chosen" {
+		t.Fatalf("create with slug: slug=%q err=%v", c.Slug, err)
+	}
+	if _, err := svc.Edit(ctx, c.ID, Input{Title: "Anything", Slug: "spring-drive-2027", Fields: f}); !errors.Is(err, sdk.ErrAlreadyExists) {
+		t.Fatalf("edit onto a taken slug: err=%v, want ErrAlreadyExists", err)
 	}
 }
 

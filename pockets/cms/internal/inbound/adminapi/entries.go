@@ -53,11 +53,13 @@ type entrySummaryJSON struct {
 }
 
 // entryInput is an entry write. PUT replaces the whole entry: an omitted field
-// is cleared, and TermIDs replaces the entry's terms. Type is required on
+// is cleared, except slug, which an omitted or empty value keeps (a title edit
+// never moves a published URL), and TermIDs replaces the entry's terms. Type is required on
 // create and, on update, must match the entry's type when given.
 type entryInput struct {
 	Type      string                     `json:"type"`
 	Title     string                     `json:"title"`
+	Slug      string                     `json:"slug"`
 	Excerpt   string                     `json:"excerpt"`
 	Body      json.RawMessage            `json:"body"`
 	Author    string                     `json:"author"`
@@ -258,6 +260,7 @@ func toInput(ct content.ContentType, in entryInput) (entrysvc.Input, error) {
 	}
 	return entrysvc.Input{
 		Title:     in.Title,
+		Slug:      in.Slug,
 		Excerpt:   in.Excerpt,
 		Body:      body,
 		Author:    in.Author,

@@ -88,7 +88,7 @@ func TestDraftLifecycle(t *testing.T) {
 	if code := call(t, h, "PUT", draftURL, `{"title":"Draft","body":`+doc+`,"term_ids":["t1"]}`, &d); code != http.StatusOK {
 		t.Fatalf("PUT draft = %d", code)
 	}
-	if d.EntryID != e.ID || d.Title != "Draft" || !strings.Contains(string(d.Body), "draft words") || len(d.TermIDs) != 1 || d.UpdatedAt.IsZero() {
+	if d.EntryID != e.ID || d.Title != "Draft" || d.Slug != "live" || !strings.Contains(string(d.Body), "draft words") || len(d.TermIDs) != 1 || d.UpdatedAt.IsZero() {
 		t.Errorf("draft = %+v", d)
 	}
 	var live entryJSON

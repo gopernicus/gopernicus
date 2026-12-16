@@ -1,6 +1,7 @@
 package content
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -71,8 +72,8 @@ func NewEntry(ids sdk.IDGenerator, typeSlug, title, excerpt, body, author string
 	return e, nil
 }
 
-// ApplyEdit updates the mutable spine fields in place, re-slugifies from the new
-// title, and bumps UpdatedAt. Transitioning into published stamps PublishedAt
+// ApplyEdit updates the mutable spine fields in place and bumps UpdatedAt. The
+// slug is kept, so a title edit never moves a published URL; SetSlug changes it. Transitioning into published stamps PublishedAt
 // the first time. Fields and hierarchy are applied separately by the caller.
 // Validation failures leave the entry unchanged.
 func (e *Entry) ApplyEdit(title, excerpt, body, author string, status Status, template string, now time.Time) error {
@@ -89,7 +90,6 @@ func (e *Entry) ApplyEdit(title, excerpt, body, author string, status Status, te
 
 	now = now.UTC()
 	e.Title = title
-	e.Slug = sdk.Slugify(title)
 	e.Excerpt = strings.TrimSpace(excerpt)
 	e.Body = body
 	e.Author = strings.TrimSpace(author)
@@ -99,6 +99,18 @@ func (e *Entry) ApplyEdit(title, excerpt, body, author string, status Status, te
 		e.PublishedAt = &now
 	}
 	e.UpdatedAt = now
+	return nil
+}
+
+// SetSlug replaces the entry's slug with sdk.Slugify(slug). A slug with no
+// letter or digit is refused (sdk.ErrInvalidInput) and leaves the entry
+// unchanged. Uniqueness within the type is the store's to enforce.
+func (e *Entry) SetSlug(slug string) error {
+	s := sdk.Slugify(slug)
+	if s == "" {
+		return fmt.Errorf("slug must contain at least one alphanumeric character: %w", sdk.ErrInvalidInput)
+	}
+	e.Slug = s
 	return nil
 }
 

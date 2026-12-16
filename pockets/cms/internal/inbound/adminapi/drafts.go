@@ -15,8 +15,11 @@ import (
 // draftJSON is an entry's pending working copy, in the entry's own shapes:
 // body is the document object and fields use the entry field codec.
 type draftJSON struct {
-	EntryID   string                     `json:"entry_id"`
-	Title     string                     `json:"title"`
+	EntryID string `json:"entry_id"`
+	Title   string `json:"title"`
+	// Slug is the slug publishing the draft gives the entry: the draft's own,
+	// or the live slug when the draft keeps it.
+	Slug      string                     `json:"slug"`
 	Excerpt   string                     `json:"excerpt"`
 	Author    string                     `json:"author"`
 	Template  string                     `json:"template"`
@@ -94,6 +97,9 @@ func (h *handlers) respondDraft(w http.ResponseWriter, r *http.Request, d entrys
 	}
 	in := d.Input
 	e.Title, e.Excerpt, e.Author, e.Template = in.Title, in.Excerpt, in.Author, in.Template
+	if in.Slug != "" {
+		e.Slug = in.Slug
+	}
 	e.ParentID, e.MenuOrder, e.Body, e.Fields = in.ParentID, in.MenuOrder, in.Body, in.Fields
 	if e.Fields == nil {
 		e.Fields = content.Fields{}
@@ -108,7 +114,7 @@ func (h *handlers) respondDraft(w http.ResponseWriter, r *http.Request, d entrys
 		terms = []string{}
 	}
 	_ = web.RespondJSON(w, status, draftJSON{
-		EntryID: d.EntryID, Title: out.Title, Excerpt: out.Excerpt, Author: out.Author,
+		EntryID: d.EntryID, Title: out.Title, Slug: out.Slug, Excerpt: out.Excerpt, Author: out.Author,
 		Template: out.Template, ParentID: out.ParentID, MenuOrder: out.MenuOrder,
 		Body: out.Body, Fields: out.Fields, TermIDs: terms, UpdatedAt: d.UpdatedAt,
 	})

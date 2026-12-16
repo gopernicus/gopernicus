@@ -176,6 +176,11 @@ func (r refEntries) Update(_ context.Context, id string, e content.Entry) (conte
 	if _, ok := r.entries[id]; !ok {
 		return content.Entry{}, sdk.ErrNotFound
 	}
+	for xid, ex := range r.entries {
+		if xid != id && ex.Type == e.Type && ex.Slug == e.Slug {
+			return content.Entry{}, sdk.ErrAlreadyExists
+		}
+	}
 	r.entries[id] = e
 	return e, nil
 }

@@ -322,6 +322,25 @@ func testEntriesUniqueness(t *testing.T, repos cms.Repositories) {
 	if _, err := repo.Create(ctx, other); err != nil {
 		t.Errorf("Create same slug different type: err=%v, want nil", err)
 	}
+	// An Update that moves an entry onto a taken (type,slug) collides too, and
+	// leaves the entry as it was; keeping its own slug does not collide.
+	b := newEntry("e-uniq-4", "article", "other-slug", "Other Slug", content.StatusDraft, suiteBase)
+	if _, err := repo.Create(ctx, b); err != nil {
+		t.Fatalf("Create second article: %v", err)
+	}
+	moved := b
+	moved.Slug = "same-slug"
+	if _, err := repo.Update(ctx, b.ID, moved); !errors.Is(err, sdk.ErrAlreadyExists) {
+		t.Errorf("Update onto a taken (type,slug): err=%v, want ErrAlreadyExists", err)
+	}
+	if got, err := repo.Get(ctx, b.ID); err != nil || got.Slug != "other-slug" {
+		t.Errorf("after refused Update: slug=%q err=%v, want other-slug", got.Slug, err)
+	}
+	kept := b
+	kept.Title = "Retitled"
+	if _, err := repo.Update(ctx, b.ID, kept); err != nil {
+		t.Errorf("Update keeping its own slug: err=%v, want nil", err)
+	}
 }
 
 func testEntriesTerms(t *testing.T, repos cms.Repositories) {

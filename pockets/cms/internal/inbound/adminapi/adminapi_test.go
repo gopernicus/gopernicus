@@ -69,6 +69,11 @@ func (m *memEntries) Update(_ context.Context, id string, e content.Entry) (cont
 	if _, ok := m.byID[id]; !ok {
 		return content.Entry{}, sdk.ErrNotFound
 	}
+	for xid, x := range m.byID {
+		if xid != id && x.Type == e.Type && x.Slug == e.Slug {
+			return content.Entry{}, sdk.ErrAlreadyExists
+		}
+	}
 	m.byID[id] = e
 	return e, nil
 }
@@ -347,6 +352,31 @@ func TestEntryRoundTrip(t *testing.T) {
 	}
 	if code := call(t, h, "GET", Prefix+"/entries/"+e.ID, "", nil); code != http.StatusNotFound {
 		t.Fatalf("get after delete = %d", code)
+	}
+}
+
+func TestEntrySlug(t *testing.T) {
+	h := newAPI(t)
+	var a, b entryJSON
+	if code := call(t, h, "POST", Prefix+"/entries", `{"type":"landing","title":"Spring Drive","template":"default"}`, &a); code != http.StatusCreated {
+		t.Fatalf("create = %d", code)
+	}
+	if code := call(t, h, "POST", Prefix+"/entries", `{"type":"landing","title":"Other","slug":"Taken Slug","template":"default"}`, &b); code != http.StatusCreated || b.Slug != "taken-slug" {
+		t.Fatalf("create with slug = %d %q", code, b.Slug)
+	}
+	var e entryJSON
+	if code := call(t, h, "PUT", Prefix+"/entries/"+a.ID, `{"title":"Spring Drive 2027","template":"default"}`, &e); code != http.StatusOK || e.Slug != "spring-drive" {
+		t.Errorf("retitle: %d slug=%q, want the slug kept", code, e.Slug)
+	}
+	if code := call(t, h, "PUT", Prefix+"/entries/"+a.ID, `{"title":"Spring Drive 2027","slug":"spring-2027","template":"default"}`, &e); code != http.StatusOK || e.Slug != "spring-2027" {
+		t.Errorf("explicit slug: %d slug=%q", code, e.Slug)
+	}
+	var out map[string]any
+	if code := call(t, h, "PUT", Prefix+"/entries/"+a.ID, `{"title":"x","slug":"!!!","template":"default"}`, &out); code != http.StatusBadRequest {
+		t.Errorf("unsluggable slug: %d, want 400 (%v)", code, out)
+	}
+	if code := call(t, h, "PUT", Prefix+"/entries/"+a.ID, `{"title":"x","slug":"taken-slug","template":"default"}`, &out); code != http.StatusConflict {
+		t.Errorf("taken slug: %d, want 409 (%v)", code, out)
 	}
 }
 

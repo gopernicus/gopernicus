@@ -29,6 +29,7 @@ type Draft struct {
 // storage format: renaming one breaks every stored snapshot.
 type snapshot struct {
 	Title     string                   `json:"title"`
+	Slug      string                   `json:"slug,omitempty"`
 	Excerpt   string                   `json:"excerpt"`
 	Body      string                   `json:"body"`
 	Author    string                   `json:"author"`
@@ -79,7 +80,7 @@ func (s *Service) SaveDraft(ctx context.Context, id string, in Input, termIDs []
 		return Draft{}, err
 	}
 	snap := snapshot{
-		Title: in.Title, Excerpt: in.Excerpt, Body: body, Author: in.Author, Template: in.Template,
+		Title: in.Title, Slug: in.Slug, Excerpt: in.Excerpt, Body: body, Author: in.Author, Template: in.Template,
 		ParentID: in.ParentID, MenuOrder: in.MenuOrder,
 		Fields: map[string]snapshotValue{}, TermIDs: termIDs,
 	}
@@ -148,6 +149,10 @@ func (s *Service) WorkingCopy(ctx context.Context, id string) (content.Entry, er
 	if err := e.ApplyEdit(in.Title, in.Excerpt, in.Body, in.Author, e.Status, in.Template, d.UpdatedAt); err != nil {
 		return content.Entry{}, err
 	}
+	if in.Slug != "" {
+		// An unsluggable draft slug keeps the live slug here; publish refuses it.
+		_ = e.SetSlug(in.Slug)
+	}
 	if ct, ok := s.registry.Type(e.Type); ok && ct.Hierarchical {
 		e.SetHierarchy(in.ParentID, in.MenuOrder)
 	}
@@ -191,7 +196,7 @@ func (s *Service) appendRevision(ctx context.Context, e content.Entry, termIDs [
 		return nil
 	}
 	snap := snapshot{
-		Title: e.Title, Excerpt: e.Excerpt, Body: e.Body, Author: e.Author, Template: e.Template,
+		Title: e.Title, Slug: e.Slug, Excerpt: e.Excerpt, Body: e.Body, Author: e.Author, Template: e.Template,
 		ParentID: e.ParentID, MenuOrder: e.MenuOrder,
 		Fields: make(map[string]snapshotValue, len(e.Fields)), TermIDs: termIDs,
 	}
@@ -223,7 +228,7 @@ func decodeDraft(d content.Draft) (Draft, error) {
 	return Draft{
 		EntryID: d.EntryID,
 		Input: Input{
-			Title: snap.Title, Excerpt: snap.Excerpt, Body: snap.Body, Author: snap.Author, Template: snap.Template,
+			Title: snap.Title, Slug: snap.Slug, Excerpt: snap.Excerpt, Body: snap.Body, Author: snap.Author, Template: snap.Template,
 			ParentID: snap.ParentID, MenuOrder: snap.MenuOrder, Fields: fields,
 		},
 		TermIDs:   snap.TermIDs,
