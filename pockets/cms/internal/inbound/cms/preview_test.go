@@ -13,7 +13,7 @@ import (
 
 func previewRouter(entries entryService, theme Theme, adminMW ...web.Middleware) http.Handler {
 	h := web.NewWebHandler()
-	MountPreview(h, Deps{Registry: newTestRegistry(), Entries: entries, Taxo: &fakeTaxo{}, Menus: &fakeMenuSvc{}, Media: &fakeMediaSvc{}, Theme: theme}, adminMW)
+	MountPreview(h, "/admin", Deps{Registry: newTestRegistry(), Entries: entries, Taxo: &fakeTaxo{}, Menus: &fakeMenuSvc{}, Media: &fakeMediaSvc{}, Theme: theme}, adminMW)
 	return h
 }
 

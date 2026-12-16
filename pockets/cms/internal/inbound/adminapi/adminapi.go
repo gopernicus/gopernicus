@@ -1,6 +1,7 @@
 // Package adminapi is the cms admin JSON API: the server half of the
 // goth-free admin. The React admin (and any host-written admin) talks only to
-// these routes, mounted under Prefix behind the host's admin gate.
+// these routes, mounted under Deps.Prefix (default Prefix) behind the host's
+// admin gate.
 //
 // Every route is guarded, outermost first, by cross-origin protection
 // (net/http.CrossOriginProtection: Sec-Fetch-Site, or Origin against Host) and,
@@ -35,7 +36,7 @@ import (
 )
 
 const (
-	// Prefix is where the admin API mounts.
+	// Prefix is where the admin API mounts by default (Deps.Prefix unset).
 	Prefix = "/admin/api"
 
 	// ContractVersion is the admin API contract the schema endpoint reports.
@@ -114,6 +115,9 @@ type inquiryService interface {
 
 // Deps are what the admin API needs.
 type Deps struct {
+	// Prefix is the rooted path the API mounts under (cms.Config.AdminPrefix
+	// + "/api"); empty selects Prefix.
+	Prefix    string
 	Registry  *content.Registry
 	Entries   entryService
 	Terms     termService
@@ -135,6 +139,10 @@ func Mount(r pockets.RouteRegistrar, d Deps, adminMW []web.Middleware) {
 	if d.MaxUploadBytes == 0 {
 		d.MaxUploadBytes = defaultMaxUploadBytes
 	}
+	prefix := d.Prefix
+	if prefix == "" {
+		prefix = Prefix
+	}
 	h := &handlers{
 		registry: d.Registry, entries: d.Entries, terms: d.Terms, menus: d.Menus,
 		media: d.Media, inquiries: d.Inquiries, maxUploadBytes: d.MaxUploadBytes,
@@ -146,7 +154,7 @@ func Mount(r pockets.RouteRegistrar, d Deps, adminMW []web.Middleware) {
 	jsonMW := append([]web.Middleware{guard(mediaTypeJSON)}, inner...)
 	uploadMW := append([]web.Middleware{guard(mediaTypeMultipart)}, inner...)
 	handle := func(method, path string, fn http.HandlerFunc) {
-		r.Handle(method, Prefix+path, fn, jsonMW...)
+		r.Handle(method, prefix+path, fn, jsonMW...)
 	}
 	// A draft write changes nothing the public sees, so it skips the purge:
 	// autosave would otherwise empty the page cache every few seconds.
@@ -166,7 +174,7 @@ func Mount(r pockets.RouteRegistrar, d Deps, adminMW []web.Middleware) {
 			method string
 			fn     http.HandlerFunc
 		}{{"GET", h.getDraft}, {"PUT", h.putDraft}, {"DELETE", h.deleteDraft}} {
-			r.Handle(m.method, Prefix+"/entries/{id}/draft", m.fn, draftMW...)
+			r.Handle(m.method, prefix+"/entries/{id}/draft", m.fn, draftMW...)
 		}
 	}
 
@@ -189,7 +197,7 @@ func Mount(r pockets.RouteRegistrar, d Deps, adminMW []web.Middleware) {
 	handle("DELETE", "/menu-items/{id}", h.deleteMenuItem)
 
 	handle("GET", "/media", h.listMedia)
-	r.Handle("POST", Prefix+"/media", h.uploadMedia, uploadMW...)
+	r.Handle("POST", prefix+"/media", h.uploadMedia, uploadMW...)
 	handle("GET", "/media/{id}", h.getMedia)
 	handle("PUT", "/media/{id}", h.updateMedia)
 	handle("DELETE", "/media/{id}", h.deleteMedia)

@@ -114,6 +114,7 @@ func TestRegister_ThemeWithoutViewsMountsThePublicSite(t *testing.T) {
 	}{
 		{"admin disabled", Config{}, public},
 		{"admin acknowledged", Config{AdminUngatedAcknowledged: true}, append(slices.Clone(public), adminAPIRoutes...)},
+		{"admin at a custom path", Config{AdminUngatedAcknowledged: true, AdminPath: "/office/cms/"}, append(slices.Clone(public), reRoot(adminAPIRoutes, "/office/cms")...)},
 	} {
 		var got ThemeSchema
 		rec := newRecordingRegistrar()
@@ -124,6 +125,29 @@ func TestRegister_ThemeWithoutViewsMountsThePublicSite(t *testing.T) {
 		slices.Sort(tc.want)
 		if got := rec.sorted(); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: routes = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// reRoot moves routes under /admin to base.
+func reRoot(routes []string, base string) []string {
+	out := make([]string, len(routes))
+	for i, r := range routes {
+		out[i] = strings.Replace(r, " /admin/", " "+base+"/", 1)
+	}
+	return out
+}
+
+func TestConfig_AdminPath(t *testing.T) {
+	for path, want := range map[string]string{"": "/admin", "studio": "/studio", "/office/cms/": "/office/cms", "admin_2": "/admin_2"} {
+		if got := (Config{AdminPath: path}).AdminPrefix(); got != want {
+			t.Errorf("AdminPrefix(%q) = %q, want %q", path, got, want)
+		}
+	}
+	for _, bad := range []string{"Admin", "a b", "a//b", "../x", "x?y", "é"} {
+		err := Register(pockets.Mount{Router: newRecordingRegistrar()}, Repositories{}, Config{AdminUngatedAcknowledged: true, AdminPath: bad})
+		if !errors.Is(err, sdk.ErrInvalidInput) {
+			t.Errorf("AdminPath %q: Register = %v, want ErrInvalidInput", bad, err)
 		}
 	}
 }

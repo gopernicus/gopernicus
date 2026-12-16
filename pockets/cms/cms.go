@@ -15,6 +15,7 @@ package cms
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/gopernicus/gopernicus/pockets"
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/content"
@@ -36,6 +37,9 @@ import (
 	"github.com/gopernicus/gopernicus/sdk/pkg/environment"
 	"github.com/gopernicus/gopernicus/sdk/pkg/web"
 )
+
+// defaultAdminPath is Config.AdminPath when unset.
+const defaultAdminPath = "admin"
 
 // Admin and mail posture errors returned by Register. A refused configuration
 // registers nothing.
@@ -174,6 +178,14 @@ type Config struct {
 	// AdminMiddleware it is ErrAdminAcknowledgedWithMiddleware in every mode.
 	AdminUngatedAcknowledged bool
 
+	// AdminPath is the URL path the goth-free admin lives under: the admin
+	// JSON API at /{AdminPath}/api, the preview at /{AdminPath}/preview/{id},
+	// and the host mounts AdminHandler at /{AdminPath}. Empty selects "admin".
+	// Lowercase letters, digits, '-' and '_', in one or more '/'-separated
+	// segments; anything else is refused (sdk.ErrInvalidInput). The goth
+	// admin pages stay at /admin. (env: CMS_ADMIN_PATH)
+	AdminPath string `env:"CMS_ADMIN_PATH"`
+
 	// RuntimeMode is the host's deployment posture, resolved by the composition
 	// root from the process environment (no env tag). Zero is mode-blind. A
 	// non-zero mode is validated; production refuses AdminUngatedAcknowledged
@@ -288,6 +300,7 @@ func Register(m pockets.Mount, repos Repositories, cfg Config) error {
 	// route mount whenever the admin is enabled, with or without Views.
 	if gated || cfg.AdminUngatedAcknowledged {
 		adminapi.Mount(m.Router, adminapi.Deps{
+			Prefix:         cfg.AdminPrefix() + "/api",
 			Registry:       registry,
 			Entries:        entrySvc,
 			Terms:          termSvc,
@@ -299,7 +312,7 @@ func Register(m pockets.Mount, repos Repositories, cfg Config) error {
 			Logger:         m.Logger,
 		}, cfg.AdminMiddleware)
 		// Preview renders an entry's working copy through the Theme.
-		inbound.MountPreview(m.Router, inboundDeps, cfg.AdminMiddleware)
+		inbound.MountPreview(m.Router, cfg.AdminPrefix(), inboundDeps, cfg.AdminMiddleware)
 	}
 
 	// An acknowledged ungated admin always mounts (the admin API needs no
@@ -326,7 +339,36 @@ func Register(m pockets.Mount, repos Repositories, cfg Config) error {
 // checkPosture validates the admin-gate and mail-transport wiring before
 // anything is registered. Zero RuntimeMode is mode-blind: only the
 // contradictory acknowledgement is refused.
+// AdminPrefix returns the rooted admin path, "/admin" unless AdminPath sets
+// another. Register refuses a malformed AdminPath before using it.
+func (c Config) AdminPrefix() string {
+	p := strings.Trim(c.AdminPath, "/")
+	if p == "" {
+		p = defaultAdminPath
+	}
+	return "/" + p
+}
+
+// validAdminPath reports whether p (slashes trimmed) is one or more segments
+// of lowercase letters, digits, '-' and '_'.
+func validAdminPath(p string) bool {
+	for _, seg := range strings.Split(strings.Trim(p, "/"), "/") {
+		if seg == "" {
+			return false
+		}
+		for _, c := range seg {
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func checkPosture(cfg Config) error {
+	if cfg.AdminPath != "" && !validAdminPath(cfg.AdminPath) {
+		return fmt.Errorf("cms: Config.AdminPath %q must be lowercase letters, digits, '-' and '_' in '/'-separated segments: %w", cfg.AdminPath, sdk.ErrInvalidInput)
+	}
 	if cfg.RuntimeMode != "" {
 		if err := environment.ValidateMode(cfg.RuntimeMode); err != nil {
 			return fmt.Errorf("cms: Config.RuntimeMode: %w", err)

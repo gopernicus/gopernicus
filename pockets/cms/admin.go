@@ -54,11 +54,13 @@ type AdminHandlerOptions struct {
 // left to the cms's own routes. Every response carries the admin's strict
 // Content-Security-Policy, nosniff, and a same-origin referrer policy.
 //
-// Paths are relative to the mount. The host strips its mount prefix and
-// puts the handler behind the same admin gate as the admin API, for example:
+// Paths are relative to the mount. The host mounts it at cfg.AdminPrefix()
+// (the admin API is that path + "/api"), strips the prefix, and puts the
+// handler behind the same admin gate as the admin API, for example:
 //
 //	h, err := cms.AdminHandler(dist, cms.AdminHandlerOptions{})
-//	r.Handle("GET", "/admin/{path...}", http.StripPrefix("/admin", h).ServeHTTP, adminMW...)
+//	base := cfg.AdminPrefix()
+//	r.Handle("GET", base+"/{path...}", http.StripPrefix(base, h).ServeHTTP, adminMW...)
 //
 // dist must hold index.html.
 func AdminHandler(dist fs.FS, opts AdminHandlerOptions) (http.Handler, error) {

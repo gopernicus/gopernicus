@@ -9,20 +9,18 @@ import (
 	"github.com/gopernicus/gopernicus/sdk/pkg/web"
 )
 
-// PreviewPath is where an editor previews an entry's working copy.
-const PreviewPath = "/admin/preview/{id}"
-
-// MountPreview registers GET /admin/preview/{id} behind adminMW when d.Theme
+// MountPreview registers GET {adminPrefix}/preview/{id} (adminPrefix is
+// cms.Config.AdminPrefix, "/admin" by default) behind adminMW when d.Theme
 // is set: the entry as an editor sees it (its pending draft applied, else the
 // stored row, in any status) rendered by the public theme with Page.Preview
 // set. It never passes through the page cache, and the admin may frame it.
 // Without a theme there is nothing to preview with, and nothing is mounted.
-func MountPreview(r pockets.RouteRegistrar, d Deps, adminMW []web.Middleware) {
+func MountPreview(r pockets.RouteRegistrar, adminPrefix string, d Deps, adminMW []web.Middleware) {
 	if d.Theme == nil {
 		return
 	}
 	pub := NewPublicHandlers(d.Entries, d.Menus, d.Taxo, d.Media, d.Registry, d.Theme, d.Site)
-	r.Handle("GET", PreviewPath, pub.Preview, adminMW...)
+	r.Handle("GET", adminPrefix+"/preview/{id}", pub.Preview, adminMW...)
 }
 
 // Preview renders the working copy of the entry named by the {id} path value.
