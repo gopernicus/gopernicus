@@ -1,5 +1,34 @@
 # Releasing gopernicus modules
 
+## Vulnerability patches for four integrations (#403, #404 — gcs v0.3.1, otel v0.9.1, go-oidc v0.2.1, oauth/google v0.3.1 — published 2026-12-16)
+
+**Status: released.** **PATCH, dependency bumps only; no API change.**
+
+- The workspace and CI build with go1.26.12 (GO-2026-7049, GO-2026-7051, GO-2026-7052 in the
+  standard library). That is a toolchain change, so it is not tagged.
+- `golang.org/x/net` v0.64.0 (GO-2026-7051, GO-2026-7052), with the `x/crypto`, `x/sync`, `x/sys` and
+  `x/text` bumps it pulls in: `integrations/filestorage/gcs`, `integrations/tracing/otel`.
+- `github.com/go-jose/go-jose/v4` v4.1.6 (GO-2026-6810, GO-2026-6812, GO-2026-6813):
+  `integrations/cryptids/go-oidc`, `integrations/oauth/google`.
+- `integrations/authentication/firebase` got the same `x/net` bump on `main` but is **not tagged**:
+  Firebase is being retired, by owner ruling (2026-12-16).
+
+**Host note.** Bump whichever of the four you use. A host should also build with go1.26.12 or
+later: the standard-library advisories are fixed by the host's toolchain, not by these modules.
+
+| Step | Tag | Tag object → commit | PR | `live-stores` on `main` | Cold verification |
+|---|---|---|---|---|---|
+| 1 | `integrations/filestorage/gcs/v0.3.1` | `a5e3d4ec` → `a6bd1e8b` | #404 | not needed (no store change) | OK; proxy serves v0.3.1 |
+| 2 | `integrations/tracing/otel/v0.9.1` | `62053a21` → `a6bd1e8b` | #404 | not needed | OK; proxy serves v0.9.1 |
+| 3 | `integrations/cryptids/go-oidc/v0.2.1` | `c8867eb9` → `a6bd1e8b` | #404 | not needed | OK; proxy serves v0.2.1 |
+| 4 | `integrations/oauth/google/v0.3.1` | `a7a20a0a` → `a6bd1e8b` | #404 | not needed | OK; proxy serves v0.3.1 |
+
+Annotated, not signed. Before tagging, each module passed `GOWORK=off` `go vet`, `go test` and
+`go mod verify` at `a6bd1e8b`, with no `replace` lines. **Run and look.** A fresh module requiring all
+four builds from the proxy and resolves `x/net` v0.64.0 and `go-jose` v4.1.6. `govulncheck` there
+reports no third-party findings; the only findings are standard-library `net/http` ones from that
+module's older toolchain.
+
 ## One outbox drain at a time across instances (#396 — pockets/events v0.4.0, stores/pgx v0.5.0 — published 2026-11-25)
 
 **Status: released.** **MINOR, additive and opt-in; without a lock the poller is unchanged.**

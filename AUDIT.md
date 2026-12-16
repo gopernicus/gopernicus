@@ -6645,3 +6645,21 @@ against the live Auth emulator.
   - A dead host or network partition holds the lock until the server notices the connection.
   - The `live-stores` workflow was not run; the pgx live legs ran locally on merged `main`.
   - Turso has no lock.
+
+## AUDIT-085: Vulnerability patches for four integrations (#403, #404)
+
+- **Status:** released as `integrations/filestorage/gcs` v0.3.1, `integrations/tracing/otel` v0.9.1,
+  `integrations/cryptids/go-oidc` v0.2.1 and `integrations/oauth/google` v0.3.1, all at `a6bd1e8b`.
+  Record: `RELEASING.md`, "Vulnerability patches for four integrations (#403, #404 — published
+  2026-12-16)".
+- **Modules:** dependency requirements only; no exported symbol changed.
+- **Old behavior:** gcs and otel required `golang.org/x/net` v0.60.0 (GO-2026-7051, GO-2026-7052).
+  go-oidc and oauth/google required `go-jose/v4` v4.1.4 (GO-2026-6810, GO-2026-6812, GO-2026-6813).
+  The workspace built with go1.26.11.
+- **New behavior:** `x/net` v0.64.0 and `go-jose/v4` v4.1.6; the workspace and CI build with
+  go1.26.12. The vuln gate is clean in every module.
+- **Migration:** none. Bump the modules you use; build with go1.26.12 or later.
+- **Residuals:**
+  - `integrations/authentication/firebase` carries the fix on `main` but has no tag: it is being
+    retired.
+  - The standard-library advisories are fixed only by the host's own Go toolchain.
