@@ -172,6 +172,7 @@ func buildAPI(t *testing.T, cache cacher.Storer, adminMW []web.Middleware) (http
 	}
 	store := &memEntries{byID: map[string]content.Entry{}, terms: map[string][]string{}}
 	svc := entrysvc.NewService(store, reg, sdk.NewIDGenerator(sdk.UUIDv7()), nil)
+	svc.SetWorkingCopy(&memDrafts{store: store, byEntry: map[string]content.Draft{}}, &memRevisions{store: store})
 	f := newFakes()
 	h := web.NewWebHandler()
 	Mount(h, Deps{Registry: reg, Entries: svc, Terms: f, Menus: f, Media: f, Inquiries: f, PageCache: cache}, adminMW)

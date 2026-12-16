@@ -25,6 +25,8 @@ import (
 var cmsTables = []string{
 	"entry_terms",
 	"entry_fields",
+	"entry_drafts",
+	"entry_revisions",
 	"entries",
 	"menu_items",
 	"menus",

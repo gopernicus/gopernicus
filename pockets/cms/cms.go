@@ -73,6 +73,14 @@ type Repositories struct {
 	// retention schedule calls PurgeBefore and its erasure runbook calls
 	// DeleteByEmail on the eraser it wired here.
 	InquiryMaintenance messaging.InquiryEraser
+
+	// Drafts and Revisions are the OPTIONAL working copy (the bundled stores
+	// fill both). With both set, an editor's autosave goes to a draft that
+	// the public site never shows until publish, and each publish appends a
+	// revision. With either nil, the draft routes are not mounted, publish
+	// writes the entry directly, and Register logs working_copy=absent.
+	Drafts    content.DraftRepository
+	Revisions content.RevisionRepository
 }
 
 // TemplateBinding binds a dev-authored render func to a registered type's
@@ -250,6 +258,11 @@ func Register(m pockets.Mount, repos Repositories, cfg Config) error {
 
 	ids := cfg.IDs.Or(sdk.UUIDv7())
 	entrySvc := entrysvc.NewService(repos.Entries, registry, ids, nil, m.Events)
+	entrySvc.SetWorkingCopy(repos.Drafts, repos.Revisions)
+	workingCopy := "absent"
+	if entrySvc.HasWorkingCopy() {
+		workingCopy = "wired"
+	}
 	termSvc := taxonomysvc.NewService(repos.Terms, ids, nil)
 	menuSvc := menussvc.NewService(repos.Menus, ids, nil)
 	mediaSvc := mediasvc.NewService(repos.Media, cfg.Blobs, ids, nil)
@@ -258,7 +271,7 @@ func Register(m pockets.Mount, repos Repositories, cfg Config) error {
 	}
 	contactSvc := messagingsvc.NewService(repos.Inquiries, cfg.Mailer, cfg.MailFrom, cfg.ContactTo, ids, nil)
 
-	inbound.Mount(m.Router, inbound.Deps{
+	inboundDeps := inbound.Deps{
 		Registry:       registry,
 		Entries:        entrySvc,
 		Taxo:           termSvc,
@@ -268,10 +281,11 @@ func Register(m pockets.Mount, repos Repositories, cfg Config) error {
 		MaxUploadBytes: cfg.MaxUploadBytes,
 		Theme:          cfg.Theme,
 		Site:           inbound.SiteConfig{Name: cfg.SiteName, URL: cfg.SiteURL, SettingsType: cfg.SettingsType},
-	}, cfg.Views, cfg.Cache, cfg.PageCache, cfg.AdminMiddleware, gated || cfg.AdminUngatedAcknowledged)
+	}
+	inbound.Mount(m.Router, inboundDeps, cfg.Views, cfg.Cache, cfg.PageCache, cfg.AdminMiddleware, gated || cfg.AdminUngatedAcknowledged)
 
-	// The admin JSON API (the goth-free admin's server half) mounts whenever
-	// the admin is enabled, with or without Views.
+	// The admin JSON API (the goth-free admin's server half) and the preview
+	// route mount whenever the admin is enabled, with or without Views.
 	if gated || cfg.AdminUngatedAcknowledged {
 		adminapi.Mount(m.Router, adminapi.Deps{
 			Registry:       registry,
@@ -284,6 +298,8 @@ func Register(m pockets.Mount, repos Repositories, cfg Config) error {
 			PageCache:      cfg.Cache,
 			Logger:         m.Logger,
 		}, cfg.AdminMiddleware)
+		// Preview renders an entry's working copy through the Theme.
+		inbound.MountPreview(m.Router, inboundDeps, cfg.AdminMiddleware)
 	}
 
 	// An acknowledged ungated admin always mounts (the admin API needs no
@@ -298,7 +314,7 @@ func Register(m pockets.Mount, repos Repositories, cfg Config) error {
 	}
 
 	if m.Logger != nil {
-		m.Logger.Info("registered cms pocket", "inquiry_maintenance", inquiryMaintenance)
+		m.Logger.Info("registered cms pocket", "inquiry_maintenance", inquiryMaintenance, "working_copy", workingCopy)
 		if inquiryMaintenance == "absent" && cfg.RuntimeMode.IsProduction() {
 			m.Logger.Warn("cms: Repositories.InquiryMaintenance is nil — stored inquiries (name, email, message) can never be deleted or purged; wire the store's messaging.InquiryEraser and schedule PurgeBefore", "inquiry_maintenance", "absent", "runtime_mode", cfg.RuntimeMode.String())
 		}

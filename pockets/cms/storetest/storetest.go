@@ -114,6 +114,12 @@ func Run(t *testing.T, newRepos func(t *testing.T) cms.Repositories) {
 		t.Run("DimensionsAltGetMany", func(t *testing.T) { testMediaDimensionsAndAlt(t, newRepos(t)) })
 	})
 
+	t.Run("WorkingCopy", func(t *testing.T) {
+		t.Run("DraftsRoundTrip", func(t *testing.T) { testDraftsRoundTrip(t, newRepos(t)) })
+		t.Run("RevisionsAppendAndList", func(t *testing.T) { testRevisionsAppendAndList(t, newRepos(t)) })
+		t.Run("Cascades", func(t *testing.T) { testWorkingCopyCascades(t, newRepos(t)) })
+	})
+
 	t.Run("Inquiries", func(t *testing.T) {
 		t.Run("CreateAndListNewestFirst", func(t *testing.T) { testInquiries(t, newRepos(t)) })
 		t.Run("DBGeneratedIDOnEmpty", func(t *testing.T) { testInquiriesDBGeneratedID(t, newRepos(t)) })

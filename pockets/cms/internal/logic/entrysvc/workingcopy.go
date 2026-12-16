@@ -1,0 +1,232 @@
+package entrysvc
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/gopernicus/gopernicus/pockets/cms/domain/content"
+	"github.com/gopernicus/gopernicus/sdk"
+)
+
+// ErrNoWorkingCopy is returned by the draft methods when no working copy is
+// wired (cms.Repositories.Drafts or Revisions is nil).
+var ErrNoWorkingCopy = errors.New("entrysvc: no working copy configured")
+
+// Draft is an entry's pending working copy as the service decodes it: the
+// editable state an editor saved, and the terms it carries. Input.Status is
+// always empty; publishing decides the status.
+type Draft struct {
+	EntryID   string
+	Input     Input
+	TermIDs   []string
+	UpdatedAt time.Time
+}
+
+// snapshot is the JSON stored in drafts and revisions. Its field names are a
+// storage format: renaming one breaks every stored snapshot.
+type snapshot struct {
+	Title     string                   `json:"title"`
+	Excerpt   string                   `json:"excerpt"`
+	Body      string                   `json:"body"`
+	Author    string                   `json:"author"`
+	Template  string                   `json:"template"`
+	ParentID  string                   `json:"parent_id,omitempty"`
+	MenuOrder int                      `json:"menu_order,omitempty"`
+	Fields    map[string]snapshotValue `json:"fields"`
+	TermIDs   []string                 `json:"term_ids"`
+}
+
+type snapshotValue struct {
+	Kind content.FieldKind `json:"kind"`
+	Raw  string            `json:"raw"`
+}
+
+// SetWorkingCopy wires the optional draft and revision stores. Either nil
+// leaves the working copy off: drafts answer ErrNoWorkingCopy and Publish
+// writes the entry directly without a revision.
+func (s *Service) SetWorkingCopy(drafts content.DraftRepository, revisions content.RevisionRepository) {
+	if drafts == nil || revisions == nil {
+		s.drafts, s.revisions = nil, nil
+		return
+	}
+	s.drafts, s.revisions = drafts, revisions
+}
+
+// HasWorkingCopy reports whether drafts and revisions are wired.
+func (s *Service) HasWorkingCopy() bool { return s.drafts != nil }
+
+// SaveDraft creates or replaces the entry's draft. It is the autosave path,
+// so it checks only what a half-finished edit can already get right: the
+// entry exists, the body is a valid document, and every field is declared by
+// the type. Required fields, references and templates are checked on publish.
+func (s *Service) SaveDraft(ctx context.Context, id string, in Input, termIDs []string) (Draft, error) {
+	if s.drafts == nil {
+		return Draft{}, ErrNoWorkingCopy
+	}
+	e, err := s.entries.Get(ctx, id)
+	if err != nil {
+		return Draft{}, err
+	}
+	ct, ok := s.registry.Type(e.Type)
+	if !ok {
+		return Draft{}, fmt.Errorf("content type %q not registered: %w", e.Type, sdk.ErrNotFound)
+	}
+	body, err := normalizeBody(in.Body)
+	if err != nil {
+		return Draft{}, err
+	}
+	snap := snapshot{
+		Title: in.Title, Excerpt: in.Excerpt, Body: body, Author: in.Author, Template: in.Template,
+		ParentID: in.ParentID, MenuOrder: in.MenuOrder,
+		Fields: map[string]snapshotValue{}, TermIDs: termIDs,
+	}
+	for key, v := range in.Fields {
+		def, declared := ct.Field(key)
+		if !declared {
+			return Draft{}, fmt.Errorf("content type %q has no field %q: %w", e.Type, key, sdk.ErrInvalidInput)
+		}
+		if len(v.Raw) > content.MaxFieldValueBytes {
+			return Draft{}, fmt.Errorf("field %q is larger than %d bytes: %w", key, content.MaxFieldValueBytes, sdk.ErrInvalidInput)
+		}
+		snap.Fields[key] = snapshotValue{Kind: def.Kind, Raw: v.Raw}
+	}
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		return Draft{}, err
+	}
+	d, err := s.drafts.PutDraft(ctx, content.Draft{EntryID: id, Snapshot: string(raw), UpdatedAt: s.clock().UTC()})
+	if err != nil {
+		return Draft{}, err
+	}
+	return decodeDraft(d)
+}
+
+// GetDraft returns the entry's draft, or sdk.ErrNotFound when it has none.
+func (s *Service) GetDraft(ctx context.Context, id string) (Draft, error) {
+	if s.drafts == nil {
+		return Draft{}, ErrNoWorkingCopy
+	}
+	d, err := s.drafts.GetDraft(ctx, id)
+	if err != nil {
+		return Draft{}, err
+	}
+	return decodeDraft(d)
+}
+
+// DiscardDraft deletes the entry's draft, or returns sdk.ErrNotFound when it
+// has none. The entry is unchanged.
+func (s *Service) DiscardDraft(ctx context.Context, id string) error {
+	if s.drafts == nil {
+		return ErrNoWorkingCopy
+	}
+	return s.drafts.DeleteDraft(ctx, id)
+}
+
+// WorkingCopy returns the entry as an editor sees it: its draft applied when
+// one is pending, otherwise the stored row. Nothing is persisted. The draft
+// is applied without publish-time validation, so a half-finished edit still
+// previews.
+func (s *Service) WorkingCopy(ctx context.Context, id string) (content.Entry, error) {
+	e, err := s.entries.Get(ctx, id)
+	if err != nil {
+		return content.Entry{}, err
+	}
+	if s.drafts == nil {
+		return e, nil
+	}
+	d, err := s.GetDraft(ctx, id)
+	if errors.Is(err, sdk.ErrNotFound) {
+		return e, nil
+	}
+	if err != nil {
+		return content.Entry{}, err
+	}
+	in := d.Input
+	if err := e.ApplyEdit(in.Title, in.Excerpt, in.Body, in.Author, e.Status, in.Template, d.UpdatedAt); err != nil {
+		return content.Entry{}, err
+	}
+	if ct, ok := s.registry.Type(e.Type); ok && ct.Hierarchical {
+		e.SetHierarchy(in.ParentID, in.MenuOrder)
+	}
+	e.Fields, e.TermIDs = in.Fields, d.TermIDs
+	return e, nil
+}
+
+// publishDraft applies d to its entry with full validation and the published
+// status (one row write), sets its terms, appends a revision, and deletes the
+// draft. There is no transaction across those writes; each is safe to repeat,
+// so on a failure the draft stays and publishing again finishes the job.
+func (s *Service) publishDraft(ctx context.Context, d content.Draft) (content.Entry, error) {
+	dec, err := decodeDraft(d)
+	if err != nil {
+		return content.Entry{}, err
+	}
+	in := dec.Input
+	in.Status = content.StatusPublished
+	updated, err := s.edit(ctx, d.EntryID, in)
+	if err != nil {
+		return content.Entry{}, err
+	}
+	if err := s.entries.SetTerms(ctx, d.EntryID, dec.TermIDs); err != nil {
+		return content.Entry{}, err
+	}
+	if err := s.appendRevision(ctx, updated, dec.TermIDs); err != nil {
+		return content.Entry{}, err
+	}
+	if err := s.drafts.DeleteDraft(ctx, d.EntryID); err != nil && !errors.Is(err, sdk.ErrNotFound) {
+		return content.Entry{}, err
+	}
+	updated.TermIDs = dec.TermIDs
+	s.emit(ctx, newContentPublished(updated.ID))
+	return updated, nil
+}
+
+// appendRevision records e (with termIDs) as a published state. It does
+// nothing when no working copy is wired.
+func (s *Service) appendRevision(ctx context.Context, e content.Entry, termIDs []string) error {
+	if s.revisions == nil {
+		return nil
+	}
+	snap := snapshot{
+		Title: e.Title, Excerpt: e.Excerpt, Body: e.Body, Author: e.Author, Template: e.Template,
+		ParentID: e.ParentID, MenuOrder: e.MenuOrder,
+		Fields: make(map[string]snapshotValue, len(e.Fields)), TermIDs: termIDs,
+	}
+	for k, v := range e.Fields {
+		snap.Fields[k] = snapshotValue{Kind: v.Kind, Raw: v.Raw}
+	}
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		return err
+	}
+	id, err := s.ids.Generate()
+	if err != nil {
+		return err
+	}
+	_, err = s.revisions.AppendRevision(ctx, content.Revision{ID: id, EntryID: e.ID, Snapshot: string(raw), CreatedAt: s.clock().UTC()})
+	return err
+}
+
+// decodeDraft turns a stored draft into the service's view of it.
+func decodeDraft(d content.Draft) (Draft, error) {
+	var snap snapshot
+	if err := json.Unmarshal([]byte(d.Snapshot), &snap); err != nil {
+		return Draft{}, fmt.Errorf("draft for entry %q is unreadable: %w", d.EntryID, err)
+	}
+	fields := make(content.Fields, len(snap.Fields))
+	for k, v := range snap.Fields {
+		fields[k] = content.Value{Kind: v.Kind, Raw: v.Raw}
+	}
+	return Draft{
+		EntryID: d.EntryID,
+		Input: Input{
+			Title: snap.Title, Excerpt: snap.Excerpt, Body: snap.Body, Author: snap.Author, Template: snap.Template,
+			ParentID: snap.ParentID, MenuOrder: snap.MenuOrder, Fields: fields,
+		},
+		TermIDs:   snap.TermIDs,
+		UpdatedAt: d.UpdatedAt,
+	}, nil
+}

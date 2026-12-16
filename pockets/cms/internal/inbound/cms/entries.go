@@ -26,6 +26,7 @@ type entryService interface {
 	Edit(ctx context.Context, id string, in entrysvc.Input) (content.Entry, error)
 	Get(ctx context.Context, id string) (content.Entry, error)
 	GetMany(ctx context.Context, ids []string) (map[string]content.Entry, error)
+	WorkingCopy(ctx context.Context, id string) (content.Entry, error)
 	GetBySlug(ctx context.Context, typ, slug string) (content.Entry, error)
 	Delete(ctx context.Context, id string) error
 	List(ctx context.Context, q content.EntryQuery) (list.Page[content.Entry], error)

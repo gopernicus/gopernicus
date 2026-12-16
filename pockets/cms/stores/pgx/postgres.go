@@ -35,6 +35,9 @@ const (
 	menuItemsTable   = "menu_items"
 	assetsTable      = "assets"
 	inquiriesTable   = "inquiries"
+
+	entryDraftsTable    = "entry_drafts"
+	entryRevisionsTable = "entry_revisions"
 )
 
 // migrationSource names this store's migrations in the boot-check message, so a
@@ -59,6 +62,8 @@ var probeTables = []string{
 	menuItemsTable,
 	assetsTable,
 	inquiriesTable,
+	entryDraftsTable,
+	entryRevisionsTable,
 }
 
 // Option configures the store set at construction.
@@ -105,6 +110,9 @@ func Repositories(db *pgxdb.DB, opts ...Option) cms.Repositories {
 		Inquiries: inquiries,
 
 		InquiryMaintenance: inquiries,
+
+		Drafts:    NewDraftStore(db, opts...),
+		Revisions: NewRevisionStore(db, opts...),
 	}
 }
 

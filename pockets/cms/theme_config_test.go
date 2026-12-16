@@ -83,6 +83,7 @@ var adminAPIRoutes = []string{
 	"GET /admin/api/terms",
 	"POST /admin/api/terms",
 	"GET /admin/api/terms/{id}",
+	"GET /admin/preview/{id}",
 	"PUT /admin/api/terms/{id}",
 	"DELETE /admin/api/terms/{id}",
 	"GET /admin/api/menus",

@@ -75,6 +75,7 @@ type fakeEntrySvc struct {
 	byTermFn    func(ctx context.Context, termID string, q content.EntryQuery) (list.Page[content.Entry], error)
 	getFn       func(ctx context.Context, id string) (content.Entry, error)
 	getManyFn   func(ctx context.Context, ids []string) (map[string]content.Entry, error)
+	workingFn   func(ctx context.Context, id string) (content.Entry, error)
 	getSlugFn   func(ctx context.Context, typ, slug string) (content.Entry, error)
 	createFn    func(ctx context.Context, typeSlug string, in entrysvc.Input) (content.Entry, error)
 	editFn      func(ctx context.Context, id string, in entrysvc.Input) (content.Entry, error)
@@ -101,6 +102,14 @@ func (f *fakeEntrySvc) Get(ctx context.Context, id string) (content.Entry, error
 		return f.getFn(ctx, id)
 	}
 	return content.Entry{}, nil
+}
+
+// WorkingCopy uses workingFn; unset, it answers Get.
+func (f *fakeEntrySvc) WorkingCopy(ctx context.Context, id string) (content.Entry, error) {
+	if f.workingFn != nil {
+		return f.workingFn(ctx, id)
+	}
+	return f.Get(ctx, id)
 }
 
 // GetMany uses getManyFn; unset, it fails, so a lookup falls back to Get.

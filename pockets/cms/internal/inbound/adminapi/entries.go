@@ -2,6 +2,7 @@ package adminapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,6 +37,8 @@ type entryJSON struct {
 	PublishedAt *time.Time                 `json:"published_at"`
 	CreatedAt   time.Time                  `json:"created_at"`
 	UpdatedAt   time.Time                  `json:"updated_at"`
+	// HasDraft reports a pending working copy (GET entries/{id}/draft).
+	HasDraft bool `json:"has_draft"`
 }
 
 // entrySummaryJSON is one row of an entry list.
@@ -221,7 +224,26 @@ func (h *handlers) respondEntry(w http.ResponseWriter, r *http.Request, id strin
 		respondError(w, err)
 		return
 	}
+	if out.HasDraft, err = h.hasDraft(r.Context(), id); err != nil {
+		respondError(w, err)
+		return
+	}
 	_ = web.RespondJSON(w, status, out)
+}
+
+// hasDraft reports whether the entry has a pending working copy.
+func (h *handlers) hasDraft(ctx context.Context, id string) (bool, error) {
+	if !h.entries.HasWorkingCopy() {
+		return false, nil
+	}
+	_, err := h.entries.GetDraft(ctx, id)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, sdk.ErrNotFound):
+		return false, nil
+	}
+	return false, err
 }
 
 // toInput converts a write into the service input for ct.
@@ -310,6 +332,10 @@ func (h *handlers) getSingleton(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := toEntryJSON(e)
 	if err != nil {
+		respondError(w, err)
+		return
+	}
+	if out.HasDraft, err = h.hasDraft(r.Context(), e.ID); err != nil {
 		respondError(w, err)
 		return
 	}

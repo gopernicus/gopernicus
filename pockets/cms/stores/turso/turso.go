@@ -29,6 +29,9 @@ func Repositories(db *tursodb.DB) cms.Repositories {
 		Inquiries: inquiries,
 
 		InquiryMaintenance: inquiries,
+
+		Drafts:    NewDraftStore(db),
+		Revisions: NewRevisionStore(db),
 	}
 }
 

@@ -68,6 +68,11 @@ type entryService interface {
 	Publish(ctx context.Context, id string) (content.Entry, error)
 	Unpublish(ctx context.Context, id string) (content.Entry, error)
 	SetTerms(ctx context.Context, entryID string, termIDs []string) error
+
+	HasWorkingCopy() bool
+	SaveDraft(ctx context.Context, id string, in entrysvc.Input, termIDs []string) (entrysvc.Draft, error)
+	GetDraft(ctx context.Context, id string) (entrysvc.Draft, error)
+	DiscardDraft(ctx context.Context, id string) error
 }
 
 // termService is the slice of the taxonomy service the admin API uses.
@@ -143,6 +148,9 @@ func Mount(r pockets.RouteRegistrar, d Deps, adminMW []web.Middleware) {
 	handle := func(method, path string, fn http.HandlerFunc) {
 		r.Handle(method, Prefix+path, fn, jsonMW...)
 	}
+	// A draft write changes nothing the public sees, so it skips the purge:
+	// autosave would otherwise empty the page cache every few seconds.
+	draftMW := append([]web.Middleware{guard(mediaTypeJSON)}, slices.Clone(adminMW)...)
 
 	handle("GET", "/schema", h.schema)
 
@@ -153,6 +161,14 @@ func Mount(r pockets.RouteRegistrar, d Deps, adminMW []web.Middleware) {
 	handle("DELETE", "/entries/{id}", h.deleteEntry)
 	handle("POST", "/entries/{id}/publish", h.publishEntry)
 	handle("POST", "/entries/{id}/unpublish", h.unpublishEntry)
+	if d.Entries.HasWorkingCopy() {
+		for _, m := range []struct {
+			method string
+			fn     http.HandlerFunc
+		}{{"GET", h.getDraft}, {"PUT", h.putDraft}, {"DELETE", h.deleteDraft}} {
+			r.Handle(m.method, Prefix+"/entries/{id}/draft", m.fn, draftMW...)
+		}
+	}
 
 	handle("GET", "/singletons/{type}", h.getSingleton)
 	handle("PUT", "/singletons/{type}", h.putSingleton)

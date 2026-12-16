@@ -1,0 +1,213 @@
+package entrysvc
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+
+	"github.com/gopernicus/gopernicus/pockets/cms/domain/content"
+	"github.com/gopernicus/gopernicus/sdk"
+)
+
+// errRevisionDown is what a failing fakeRevisions returns.
+var errRevisionDown = errors.New("revisions down")
+
+type fakeDrafts struct{ byEntry map[string]content.Draft }
+
+func (f *fakeDrafts) GetDraft(_ context.Context, id string) (content.Draft, error) {
+	d, ok := f.byEntry[id]
+	if !ok {
+		return content.Draft{}, sdk.ErrNotFound
+	}
+	return d, nil
+}
+func (f *fakeDrafts) PutDraft(_ context.Context, d content.Draft) (content.Draft, error) {
+	f.byEntry[d.EntryID] = d
+	return d, nil
+}
+func (f *fakeDrafts) DeleteDraft(_ context.Context, id string) error {
+	if _, ok := f.byEntry[id]; !ok {
+		return sdk.ErrNotFound
+	}
+	delete(f.byEntry, id)
+	return nil
+}
+
+type fakeRevisions struct {
+	revs []content.Revision
+	fail bool
+}
+
+func (f *fakeRevisions) AppendRevision(_ context.Context, r content.Revision) (content.Revision, error) {
+	if f.fail {
+		return content.Revision{}, errRevisionDown
+	}
+	f.revs = append(f.revs, r)
+	return r, nil
+}
+func (f *fakeRevisions) ListRevisions(_ context.Context, id string, _ int) ([]content.Revision, error) {
+	return f.revs, nil
+}
+
+// wcService returns a service with a working copy and one published article.
+func wcService(t *testing.T) (*Service, *fakeRepo, *fakeDrafts, *fakeRevisions, content.Entry) {
+	t.Helper()
+	repo := newFakeRepo()
+	svc := NewService(repo, testRegistry(t), sdk.IDGenerator{}, fixedClock())
+	drafts, revs := &fakeDrafts{byEntry: map[string]content.Draft{}}, &fakeRevisions{}
+	svc.SetWorkingCopy(drafts, revs)
+	e, err := svc.Create(context.Background(), "article", Input{
+		Title: "Live title", Status: content.StatusPublished,
+		Fields: content.Fields{"rating": {Kind: content.KindNumber, Raw: "4"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return svc, repo, drafts, revs, e
+}
+
+func TestWorkingCopy_AutosaveNeverTouchesTheLiveRow(t *testing.T) {
+	ctx := context.Background()
+	svc, repo, _, _, e := wcService(t)
+
+	// Half-finished: the required rating is missing. Autosave still saves.
+	d, err := svc.SaveDraft(ctx, e.ID, Input{Title: "Draft title", Body: "new words"}, []string{"t1"})
+	if err != nil {
+		t.Fatalf("SaveDraft: %v", err)
+	}
+	if d.Input.Title != "Draft title" || d.Input.Status != "" || len(d.TermIDs) != 1 {
+		t.Errorf("SaveDraft returned %+v", d)
+	}
+	if !json.Valid([]byte(d.Input.Body)) {
+		t.Errorf("draft body %q is not a normalized document", d.Input.Body)
+	}
+	if live := repo.entries[e.ID]; live.Title != "Live title" || live.Status != content.StatusPublished {
+		t.Errorf("autosave changed the live row: %+v", live)
+	}
+	wc, err := svc.WorkingCopy(ctx, e.ID)
+	if err != nil || wc.Title != "Draft title" || wc.Status != content.StatusPublished || wc.TermIDs[0] != "t1" {
+		t.Errorf("WorkingCopy = %+v (err %v)", wc, err)
+	}
+
+	if _, err := svc.SaveDraft(ctx, e.ID, Input{Title: "x", Fields: content.Fields{"nope": {Raw: "1"}}}, nil); !errors.Is(err, sdk.ErrInvalidInput) {
+		t.Errorf("undeclared field = %v, want ErrInvalidInput", err)
+	}
+	if _, err := svc.SaveDraft(ctx, "missing", Input{Title: "x"}, nil); !errors.Is(err, sdk.ErrNotFound) {
+		t.Errorf("missing entry = %v, want ErrNotFound", err)
+	}
+}
+
+func TestWorkingCopy_PublishAppliesTheDraft(t *testing.T) {
+	ctx := context.Background()
+	svc, repo, drafts, revs, e := wcService(t)
+	rb := newRecordingBus(t)
+	svc.events = rb
+
+	if _, err := svc.SaveDraft(ctx, e.ID, Input{Title: "New title", Fields: content.Fields{"rating": {Kind: content.KindNumber, Raw: "5"}}}, []string{"t1", "t2"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.Publish(ctx, e.ID)
+	if err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+	if got.Title != "New title" || got.Status != content.StatusPublished || got.Fields.String("rating") != "5" {
+		t.Errorf("published = %+v", got)
+	}
+	if live := repo.entries[e.ID]; live.Title != "New title" {
+		t.Errorf("live row not updated: %+v", live)
+	}
+	if terms := repo.terms[e.ID]; len(terms) != 2 {
+		t.Errorf("terms = %v, want the draft's", terms)
+	}
+	if _, pending := drafts.byEntry[e.ID]; pending {
+		t.Error("draft still pending after publish")
+	}
+	if len(revs.revs) != 1 || revs.revs[0].EntryID != e.ID || revs.revs[0].ID == "" {
+		t.Fatalf("revisions = %+v, want one", revs.revs)
+	}
+	var snap snapshot
+	if err := json.Unmarshal([]byte(revs.revs[0].Snapshot), &snap); err != nil || snap.Title != "New title" || len(snap.TermIDs) != 2 {
+		t.Errorf("revision snapshot = %+v (err %v)", snap, err)
+	}
+	assertContentEvent(t, rb.last(), "content.published", e.ID)
+}
+
+func TestWorkingCopy_InvalidDraftDoesNotPublish(t *testing.T) {
+	ctx := context.Background()
+	svc, repo, drafts, revs, e := wcService(t)
+	if _, err := svc.SaveDraft(ctx, e.ID, Input{Title: "No rating"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Publish(ctx, e.ID); !errors.Is(err, sdk.ErrInvalidInput) {
+		t.Fatalf("Publish = %v, want ErrInvalidInput (rating is required)", err)
+	}
+	if repo.entries[e.ID].Title != "Live title" || len(revs.revs) != 0 {
+		t.Error("a refused publish changed the row or wrote a revision")
+	}
+	if _, pending := drafts.byEntry[e.ID]; !pending {
+		t.Error("a refused publish dropped the draft")
+	}
+}
+
+func TestWorkingCopy_FailedRevisionKeepsTheDraftAndRetries(t *testing.T) {
+	ctx := context.Background()
+	svc, _, drafts, revs, e := wcService(t)
+	if _, err := svc.SaveDraft(ctx, e.ID, Input{Title: "Retry me", Fields: content.Fields{"rating": {Kind: content.KindNumber, Raw: "3"}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	revs.fail = true
+	if _, err := svc.Publish(ctx, e.ID); !errors.Is(err, errRevisionDown) {
+		t.Fatalf("Publish = %v, want the revision error", err)
+	}
+	if _, pending := drafts.byEntry[e.ID]; !pending {
+		t.Fatal("draft dropped although the revision failed")
+	}
+	revs.fail = false
+	if got, err := svc.Publish(ctx, e.ID); err != nil || got.Title != "Retry me" {
+		t.Fatalf("retry = %+v, %v", got, err)
+	}
+	if _, pending := drafts.byEntry[e.ID]; pending || len(revs.revs) != 1 {
+		t.Errorf("after retry: draft pending %t, revisions %d", pending, len(revs.revs))
+	}
+}
+
+func TestWorkingCopy_PublishWithoutDraftStillRecordsARevision(t *testing.T) {
+	ctx := context.Background()
+	svc, _, _, revs, e := wcService(t)
+	if _, err := svc.Unpublish(ctx, e.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Publish(ctx, e.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(revs.revs) != 1 {
+		t.Errorf("revisions = %d, want 1", len(revs.revs))
+	}
+	if err := svc.DiscardDraft(ctx, e.ID); !errors.Is(err, sdk.ErrNotFound) {
+		t.Errorf("DiscardDraft(none) = %v, want ErrNotFound", err)
+	}
+}
+
+func TestWorkingCopy_Unwired(t *testing.T) {
+	ctx := context.Background()
+	repo := newFakeRepo()
+	svc := NewService(repo, testRegistry(t), sdk.IDGenerator{}, fixedClock())
+	svc.SetWorkingCopy(&fakeDrafts{byEntry: map[string]content.Draft{}}, nil) // half-wired is unwired
+	if svc.HasWorkingCopy() {
+		t.Fatal("HasWorkingCopy with a nil revisions store")
+	}
+	e, err := svc.Create(ctx, "article", Input{Title: "T", Fields: content.Fields{"rating": {Kind: content.KindNumber, Raw: "1"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SaveDraft(ctx, e.ID, Input{Title: "x"}, nil); !errors.Is(err, ErrNoWorkingCopy) {
+		t.Errorf("SaveDraft = %v, want ErrNoWorkingCopy", err)
+	}
+	if got, err := svc.Publish(ctx, e.ID); err != nil || got.Status != content.StatusPublished {
+		t.Errorf("Publish without a working copy = %+v, %v", got, err)
+	}
+	if wc, err := svc.WorkingCopy(ctx, e.ID); err != nil || wc.Title != "T" {
+		t.Errorf("WorkingCopy without a working copy = %+v, %v", wc, err)
+	}
+}

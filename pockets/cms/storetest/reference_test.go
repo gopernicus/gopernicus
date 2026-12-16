@@ -44,6 +44,8 @@ type reference struct {
 	items      map[string]menus.MenuItem
 	assets     map[string]media.Asset
 	inquiries  map[string]messaging.Inquiry
+	drafts     map[string]content.Draft
+	revisions  map[string]content.Revision
 }
 
 func newReference() *reference {
@@ -55,6 +57,8 @@ func newReference() *reference {
 		items:      map[string]menus.MenuItem{},
 		assets:     map[string]media.Asset{},
 		inquiries:  map[string]messaging.Inquiry{},
+		drafts:     map[string]content.Draft{},
+		revisions:  map[string]content.Revision{},
 	}
 }
 
@@ -67,7 +71,83 @@ func (r *reference) repositories() cms.Repositories {
 		Inquiries: refInquiries{r},
 
 		InquiryMaintenance: refInquiries{r},
+
+		Drafts:    refDrafts{r},
+		Revisions: refRevisions{r},
 	}
+}
+
+// --- content.DraftRepository / content.RevisionRepository ---
+
+type refDrafts struct{ *reference }
+
+func (r refDrafts) GetDraft(_ context.Context, entryID string) (content.Draft, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	d, ok := r.drafts[entryID]
+	if !ok {
+		return content.Draft{}, sdk.ErrNotFound
+	}
+	return d, nil
+}
+
+func (r refDrafts) PutDraft(_ context.Context, d content.Draft) (content.Draft, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.entries[d.EntryID]; !ok {
+		return content.Draft{}, sdk.ErrNotFound // the foreign key SQL enforces
+	}
+	r.drafts[d.EntryID] = d
+	return d, nil
+}
+
+func (r refDrafts) DeleteDraft(_ context.Context, entryID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.drafts[entryID]; !ok {
+		return sdk.ErrNotFound
+	}
+	delete(r.drafts, entryID)
+	return nil
+}
+
+type refRevisions struct{ *reference }
+
+func (r refRevisions) AppendRevision(_ context.Context, rev content.Revision) (content.Revision, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.entries[rev.EntryID]; !ok {
+		return content.Revision{}, sdk.ErrNotFound
+	}
+	if rev.ID == "" {
+		rev.ID = ids.MustGenerate()
+	}
+	if _, dup := r.revisions[rev.ID]; dup {
+		return content.Revision{}, sdk.ErrAlreadyExists
+	}
+	r.revisions[rev.ID] = rev
+	return rev, nil
+}
+
+func (r refRevisions) ListRevisions(_ context.Context, entryID string, limit int) ([]content.Revision, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := []content.Revision{}
+	for _, rev := range r.revisions {
+		if rev.EntryID == entryID {
+			out = append(out, rev)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.After(out[j].CreatedAt)
+		}
+		return out[i].ID > out[j].ID
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }
 
 // --- content.EntryRepository ---
@@ -144,6 +224,12 @@ func (r refEntries) Delete(_ context.Context, id string) error {
 	}
 	delete(r.entries, id)
 	delete(r.entryTerms, id) // cascade the associations, as SQL's ON DELETE CASCADE would
+	delete(r.drafts, id)
+	for rid, rev := range r.revisions {
+		if rev.EntryID == id {
+			delete(r.revisions, rid)
+		}
+	}
 	return nil
 }
 

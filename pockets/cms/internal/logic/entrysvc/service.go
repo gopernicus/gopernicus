@@ -52,6 +52,10 @@ type Service struct {
 	ids    sdk.IDGenerator
 	clock  Clock
 	events sdkevents.Emitter
+
+	// drafts and revisions are the optional working copy (SetWorkingCopy).
+	drafts    content.DraftRepository
+	revisions content.RevisionRepository
 }
 
 // NewService constructs a Service. A nil clock defaults to time.Now. ids is the
@@ -116,6 +120,17 @@ func (s *Service) Create(ctx context.Context, typeSlug string, in Input) (conten
 // Edit loads the entry, applies the spine edit and revalidated fields, and
 // persists it.
 func (s *Service) Edit(ctx context.Context, id string, in Input) (content.Entry, error) {
+	updated, err := s.edit(ctx, id, in)
+	if err != nil {
+		return content.Entry{}, err
+	}
+	s.emit(ctx, newContentUpdated(updated.ID))
+	return updated, nil
+}
+
+// edit is Edit without the event, so Publish can apply a draft and emit
+// content.published instead.
+func (s *Service) edit(ctx context.Context, id string, in Input) (content.Entry, error) {
 	e, err := s.entries.Get(ctx, id)
 	if err != nil {
 		return content.Entry{}, err
@@ -143,12 +158,7 @@ func (s *Service) Edit(ctx context.Context, id string, in Input) (content.Entry,
 	if e.Fields, err = s.validateFields(ctx, e.Type, in.Fields); err != nil {
 		return content.Entry{}, err
 	}
-	updated, err := s.entries.Update(ctx, id, e)
-	if err != nil {
-		return content.Entry{}, err
-	}
-	s.emit(ctx, newContentUpdated(updated.ID))
-	return updated, nil
+	return s.entries.Update(ctx, id, e)
 }
 
 // Get returns the entry with the given id, or sdk.ErrNotFound.
@@ -193,15 +203,30 @@ func (s *Service) ListByTerm(ctx context.Context, termID string, q content.Entry
 	return s.entries.ListByTerm(ctx, termID, q)
 }
 
-// Publish loads the entry, marks it published, and persists it.
+// Publish publishes the entry. With a working copy wired and a draft pending,
+// it applies the draft (fully validated), then its terms, appends a revision
+// and deletes the draft; see publishDraft. Otherwise it marks the stored row
+// published and, with a working copy wired, appends a revision.
 func (s *Service) Publish(ctx context.Context, id string) (content.Entry, error) {
 	e, err := s.entries.Get(ctx, id)
 	if err != nil {
 		return content.Entry{}, err
 	}
+	if s.drafts != nil {
+		d, err := s.drafts.GetDraft(ctx, id)
+		switch {
+		case err == nil:
+			return s.publishDraft(ctx, d)
+		case !errors.Is(err, sdk.ErrNotFound):
+			return content.Entry{}, err
+		}
+	}
 	e.Publish(s.clock())
 	updated, err := s.entries.Update(ctx, id, e)
 	if err != nil {
+		return content.Entry{}, err
+	}
+	if err := s.appendRevision(ctx, updated, e.TermIDs); err != nil {
 		return content.Entry{}, err
 	}
 	s.emit(ctx, newContentPublished(updated.ID))
