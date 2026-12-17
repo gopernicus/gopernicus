@@ -366,8 +366,8 @@ is that v0.37.0 verifiers admit `aal`/`methods` on delegated tokens.
   `IDP_REQUIRE_AUTHENTICATION_TIME`) makes `MaxAuthenticationAge` a sign-in bound: a token
   whose time is only the `iat` fallback is 401, one `external_subject_denied
   reason=authenticated_at_unasserted provider=<name>` row per token. The provider lifetime
-  line gains `authentication_time=asserted_required|any`. An OIDC issuer that does not
-  assert `auth_time` (a Google ID token without `max_age`) denies every token under
+  line gains `authentication_time=asserted_required|any`. Firebase always asserts `auth_time`;
+  an OIDC issuer that does not (a Google ID token without `max_age`) denies every token under
   the flag. `FreshAuth` still accepts the `iat` fallback.
 - **Migration 0030 and P9.** A `--posture` host that bumps the pgx pin to v0.19.0 copies 0030
   into its ledger even with the flag off (production-baseline: `0036`). `guard --posture`

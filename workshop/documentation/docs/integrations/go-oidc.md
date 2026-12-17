@@ -8,7 +8,7 @@ description: Verify bearer JWTs from an external OpenID Connect issuer with a ha
 `integrations/cryptids/go-oidc` (package `gooidc`) implements
 [`cryptids.JWTVerifier`](../sdk/pkg.md#cryptids) over `github.com/coreos/go-oidc/v3`.
 It verifies tokens minted by an identity provider that publishes a JWKS —
-Auth0, Clerk, Cognito, Okta, Keycloak — and is the
+Firebase Auth ID tokens, Auth0, Clerk, Cognito, Okta, Keycloak — and is the
 verifier `sdk/capabilities/authentication.NewOIDC` expects. It owns
 verification only; claim mapping belongs to `NewOIDC` and its `Profile`.
 

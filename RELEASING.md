@@ -1,21 +1,5 @@
 # Releasing gopernicus modules
 
-## Retired: Firebase Auth (integrations/authentication/firebase — 2026-12-16)
-
-**Status: retired, by owner ruling ("we should not use firebase at all anymore").** No tag.
-
-- `integrations/authentication/firebase` and `workshop/dev/firebase` (the Auth emulator tooling) are
-  deleted (#407). The tree is at `archive/firebase-auth-2026-12-16`.
-- Frozen tags, still served by the proxy: `integrations/authentication/firebase/v0.1.0`, `v0.2.0`,
-  `v0.3.0` (last). Nothing is retracted.
-- The docs stop offering Firebase (this PR). A host can still verify Firebase ID tokens as a plain
-  OIDC issuer through go-oidc and its own `Profile`, but gopernicus no longer documents or tests it.
-
-**Host note.** A host on firebase v0.3.0 keeps building. v0.3.0 predates the #404 bump, so require
-`golang.org/x/net` v0.64.0 or later in the host's own `go.mod` (GO-2026-7051, GO-2026-7052), and
-plan a move to another provider. The session-cookie exchange recipe is gone from the README; it is
-in the archive ref.
-
 ## Vulnerability patches for four integrations (#403, #404 — gcs v0.3.1, otel v0.9.1, go-oidc v0.2.1, oauth/google v0.3.1 — published 2026-12-16)
 
 **Status: released.** **PATCH, dependency bumps only; no API change.**

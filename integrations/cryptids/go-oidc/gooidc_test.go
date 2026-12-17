@@ -402,12 +402,11 @@ func TestCheapRejectionsNeverFetch(t *testing.T) {
 	}
 }
 
-// TestEmulatorShapedTokenRefused pins the emulator case: an unsigned token
-// carrying the real issuer, as auth emulators mint, is refused, through
-// NewOIDC too.
+// TestEmulatorShapedTokenRefused pins the Firebase Auth emulator case: an
+// unsigned token carrying the real issuer is refused, through NewOIDC too.
 func TestEmulatorShapedTokenRefused(t *testing.T) {
 	f := newFixture(t, nil)
-	token, err := f.issuer.MintUnsigned(map[string]any{"sub": "emulated", "idp": map[string]any{"sign_in_provider": "password"}})
+	token, err := f.issuer.MintUnsigned(map[string]any{"sub": "emulated", "firebase": map[string]any{"sign_in_provider": "password"}})
 	if err != nil {
 		t.Fatal(err)
 	}

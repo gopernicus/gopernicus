@@ -100,7 +100,7 @@ Revoke-all ends every session once, on demand; `SessionsConfig.IdleTimeout`
 the timeout, at its next refresh, with `session_idle_expired`. It needs migration 0029 and a
 store implementing `session.ActivityRepository` (pgx v0.16.0 / Turso v0.15.0). Neither control
 ends an external IdP session; for that, set `ExternalProvider.MaxAuthenticationAge` on a provider
-that asserts `auth_time`, which caps how long ago its user signed in. *Operations
+that asserts `auth_time` (Firebase), which caps how long ago its user signed in. *Operations
 runbooks*, "Enable an idle timeout on a live fleet".
 
 The old manual recipe (`DELETE FROM sessions; DELETE FROM authentication_grants;`) is

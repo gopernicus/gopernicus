@@ -373,7 +373,7 @@ func writeHostJSON(w http.ResponseWriter, status int, v any) {
 // served by this process is wired beside the native credentials through
 // auth.WithExternal, so one route admits a provider token OR an API key and
 // another demands provider MFA. It is development-only — devissuer.New refuses
-// any other mode.
+// any other mode — and the Firebase session-cookie exchange is not built here.
 type externalDemo struct {
 	issuer *devissuer.Issuer
 	config authlogic.ExternalConfig

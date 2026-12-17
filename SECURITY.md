@@ -60,6 +60,7 @@ each module receives fixes. Latest tags at the time of writing:
 | `pockets/jobs/stores/pgx` | v0.9.0 |
 | `pockets/jobs/stores/turso` | v0.8.0 |
 | `pockets/secrets` | v0.2.0 |
+| `integrations/authentication/firebase` | v0.3.0 |
 | `integrations/cryptids/bcrypt` | v0.3.0 |
 | `integrations/cryptids/go-oidc` | v0.2.0 |
 | `integrations/cryptids/go-webauthn` | v0.1.0 |
@@ -76,11 +77,6 @@ each module receives fixes. Latest tags at the time of writing:
 | `integrations/passwords/hibp` | v0.1.0 |
 | `ui/goth` | v0.2.1 |
 | `workshop/gopernicus` | v0.10.3 |
-
-Retired modules receive no fixes: `integrations/authentication/firebase` (last release v0.3.0,
-retired 2026-12-16) and the Firestore stores (retired 2026-10-23). firebase v0.3.0 requires
-`golang.org/x/net` v0.60.0 (GO-2026-7051, GO-2026-7052); a host still on it must require
-`golang.org/x/net` v0.64.0 or later in its own `go.mod`.
 
 Every module declares `go 1.26.10`; a host that honors the pin builds with a standard
 library carrying the fixes for the pinned toolchain release.

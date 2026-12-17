@@ -1979,7 +1979,7 @@ detail marks it, and a host that does not want it refuses it there.
 ## External identity providers (v0.19)
 
 Since v0.19 the pocket admits tokens from an external identity provider —
-Auth0, Clerk, Cognito, Okta, Keycloak — as ordinary
+Firebase Auth, Auth0, Clerk, Cognito, Okta, Keycloak — as ordinary
 `sdk.Principal`s. The provider verifies who signed in; the pocket maps the
 provider's subject to a local user and stays the identity home. Downstream
 pockets read `sdk.PrincipalFromContext` and never learn a provider exists.
@@ -1992,7 +1992,7 @@ The pieces:
 |---|---|---|
 | the port | `sdk/capabilities/authentication` (`sdkauth`) | `Provider`, `Identity`, `Profile`, `NewOIDC`, `RevocationChecker`; `authenticationtest` pins the contract |
 | the JWT verifier | `integrations/cryptids/go-oidc` (`gooidc`) | signature, `iss`/`aud`/`exp` with 60 s tolerance, asymmetric algorithms only, per-issuer JWKS refetch floor, last good keys kept |
-| vendor preset | `integrations/authentication/auth0` | a `Profile` (no library) |
+| vendor presets | `integrations/authentication/{firebase,auth0}` | Firebase: ID tokens, session cookies, revocation facts, `MintSessionCookie` (Admin SDK). Auth0: a `Profile` (no library) |
 | the engine | `logic/authentication` (`authlogic.NewExternalAuthenticator`, or `WithExternal` on `New`) | routes a token by its `iss` to ONE provider, maps it through the `external_subjects` mirror, provisions on first sight, re-checks liveness |
 | the guard | `inbound/http` | `CredentialExternalToken`, provider cookies, the liveness tiers, assurance options |
 
@@ -2050,7 +2050,7 @@ root `New`; the root fills `WithExternalCookies` from every `CookieName`, and
 
 | field | meaning |
 |---|---|
-| `Name` | host-chosen mirror namespace; entries for one vendor that issues under two issuers (an ID token and a session cookie) **share** a `Name` so one human is one user |
+| `Name` | host-chosen mirror namespace; entries for one vendor that issues under two issuers (Firebase ID token and session cookie) **share** a `Name` so one human is one user |
 | `Provider` | required; its `Issuer()` must be unique and absolute (`https` in production) |
 | `Revocation` | optional `sdkauth.RevocationChecker`; nil limits re-checks to local status |
 | `CookieName` | the provider's own session cookie; empty means header-only |
@@ -2078,10 +2078,113 @@ your provider's admin-API quota before shortening the TTL.
 
 ### Recipes
 
-Claim names for Auth0 come from its preset module, which is tested. Clerk, Cognito, Okta and Keycloak
+Claim names for Firebase and Auth0 come from their preset modules, which are
+tested (Firebase against the Auth emulator). Clerk, Cognito, Okta and Keycloak
 have no preset: their claim names come from the cited vendor pages and **have
 not been exercised against a live tenant**. `gooidc` requires an audience, so
 every recipe names the token's `aud`.
+
+**Firebase Auth — header.** `firebase.New` verifies ID tokens with the Admin
+SDK and implements `RevocationChecker`
+(https://firebase.google.com/docs/auth/admin/verify-id-tokens). A host that
+wants no Admin SDK uses `firebase.Profile(projectID)` with `gooidc.New(ctx,
+firebase.IDTokenIssuer(p), gooidc.WithAudiences(p))` — header-only, no
+revocation facts.
+
+| claim | `Identity` | note |
+|---|---|---|
+| `iss` | `Issuer` | `https://securetoken.google.com/<project>`; session cookies `https://session.firebase.google.com/<project>` |
+| `sub` | `Subject` | the Firebase uid |
+| `email`, `email_verified` | `Email`, `EmailVerified` | |
+| `phone_number` | `Phone`, `PhoneVerified` (always true) | Firebase sets it only after SMS possession |
+| `firebase.sign_in_provider` | `Attributes["firebase.sign_in_provider"]`; `anonymous` denied | |
+| `firebase.sign_in_second_factor` | `MFA` | Firebase issues no `amr` |
+| `firebase.tenant` | `Tenant` | |
+
+**Verified:** what the Admin SDK's `Token.Claims` carries was checked in task-3
+against the Auth emulator (firebase-tools 15.34.0) and the SDK source — the
+whole payload minus `iss`, `aud`, `exp`, `iat`, `sub`, `uid`; see
+`integrations/authentication/firebase/README.md`. **Not verified:** the IAM
+permission names `firebaseauth.users.get` (for `CheckRevocation`) and
+`firebaseauth.users.createSession` (for `MintSessionCookie`) come from the
+Firebase IAM docs; no real project has exercised them, because the emulator
+ignores credentials.
+
+**Firebase Auth — the session-cookie exchange** (server-rendered pages). The
+client signs in with the Firebase JS SDK, posts the fresh ID token once, and the
+host sets a Firebase session cookie that the pocket then reads like any provider
+cookie (https://firebase.google.com/docs/auth/admin/manage-cookies). The
+exchange handler is host code. Under H7 a host inbound package may not import
+the firebase integration, so the handler declares the one method it needs as a
+port and `cmd` injects `*firebase.Provider`:
+
+```go
+// host inbound package: the port is declared where it is used
+type SessionCookieMinter interface {
+	MintSessionCookie(ctx context.Context, idToken string, ttl time.Duration) (string, error)
+}
+
+func Exchange(idTokens sdkauth.Provider, minter SessionCookieMinter, cookieName string, ttl time.Duration) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			IDToken string `json:"id_token"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil {
+			web.RespondJSONError(w, web.ErrBadRequest("invalid body"))
+			return
+		}
+		id, err := idTokens.Authenticate(r.Context(), sdkauth.Credential{Transport: sdkauth.TransportHeader, Raw: body.IDToken})
+		if err != nil {
+			web.RespondJSONDomainError(w, err) // ErrInvalidCredential → 401, an outage → 503
+			return
+		}
+		// Mint only for a recent sign-in, so a stolen older ID token cannot be
+		// upgraded into a two-week cookie.
+		if time.Since(id.AuthenticatedAt) > 5*time.Minute {
+			web.RespondJSONError(w, web.ErrUnauthorized("recent sign-in required"))
+			return
+		}
+		cookie, err := minter.MintSessionCookie(r.Context(), body.IDToken, ttl)
+		if err != nil {
+			web.RespondJSONDomainError(w, err)
+			return
+		}
+		http.SetCookie(w, &http.Cookie{Name: cookieName, Value: cookie, Path: "/", MaxAge: int(ttl.Seconds()),
+			HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+```
+
+```go
+// cmd: the only place that names the integration
+client, err := firebase.NewClient(ctx, firebase.ClientConfig{ProjectID: p})
+idTokens, err := firebase.New(ctx, client, firebase.Config{ProjectID: p, Mode: mode})
+cookies, err := firebase.NewSessionCookie(ctx, client, firebase.Config{ProjectID: p, Mode: mode})
+external := authlogic.ExternalConfig{Providers: []authlogic.ExternalProvider{
+	{Name: "firebase", Provider: idTokens, Revocation: idTokens, ProvisionOnFirstVerification: true},
+	{Name: "firebase", Provider: cookies, Revocation: cookies, CookieName: "fb_session", ProvisionOnFirstVerification: true},
+}}
+crossOrigin := http.NewCrossOriginProtection() // the login-CSRF gate: a cross-site page cannot plant its cookie
+router.Handle(http.MethodPost, "/session/firebase", session.Exchange(idTokens, idTokens, "fb_session", 14*24*time.Hour), crossOrigin.Handler)
+```
+
+- **Login CSRF.** The exchange sets a cookie from a request body, so a
+  cross-site page could sign the victim in as the attacker. The origin gate
+  (`http.CrossOriginProtection`, the ARCHITECTURE host posture) refuses it.
+- **Freshness.** `auth_time` within five minutes before minting, as the
+  Firebase guide recommends.
+- **TTL** is 5 minutes to 14 days (`ErrInvalidSessionTTL` otherwise).
+- **Cookie name** must differ from the native session, refresh and
+  CSRF (`__Host-auth_csrf`, `auth_csrf`) names (construction fails otherwise); `HttpOnly; Secure;
+  SameSite=Lax`.
+- **Sign-out** clears the cookie. To end every session, call the Admin SDK's
+  `RevokeRefreshTokens` from host code (the module does not wrap it); the
+  revocation facts then deny older cookies on the next re-check.
+- **Proof:** the firebase module's emulator leg mints and verifies a session
+  cookie; its live leg (`-tags=live`) does the same against a real project and
+  was not run for v0.1.0. Neither proof host builds the exchange (it would pull
+  the Admin SDK graph into a zero-infrastructure host).
 
 **Auth0 — header-only.** `auth0.Issuer(domain)` (trailing slash kept) +
 `auth0.Profile(domain)` over `gooidc` with your API identifier as the audience;
@@ -2182,6 +2285,7 @@ backend-verifiable session is header-only.
 
 | vendor | server-session mechanism | gopernicus v1 | revocation signal | sources |
 |---|---|---|---|---|
+| Firebase Auth | `createSessionCookie` (5 min–2 weeks), `verifySessionCookie`; x509 keys, not a JWKS | **cookie-capable** via the firebase module; host exchange handler above | `GetUser`: `Disabled`, `TokensValidAfterMillis` vs `auth_time` | https://firebase.google.com/docs/auth/admin/manage-cookies ; https://firebase.google.com/docs/auth/admin/verify-id-tokens |
 | Clerk | `__session` cookie: short-lived JWT, `iss` = Frontend API | **cookie-capable** generically (`CookieName: "__session"`, `aud` added) | none (lifetime-bounded) | https://clerk.com/docs/backend-requests/handling/manual-jwt ; https://clerk.com/docs/backend-requests/resources/session-tokens |
 | Auth0 | application session is yours; the Auth0 SSO cookie lives on the Auth0 domain; no mint/verify API | **header-only** (access token with an API audience) | none for access tokens | https://auth0.com/docs/manage-users/sessions/session-layers |
 | Cognito | none; verify JWTs against the pool JWKS | **header-only** (ID tokens) | none | https://docs.aws.amazon.com/en_en/cognito/latest/developerguide/amazon-cognito-user-pools-using-tokens-verifying-a-jwt.html |
@@ -2208,6 +2312,7 @@ because the cache holds facts, not verdicts.
 
 | vendor | token lifetime that bounds the lag |
 |---|---|
+| Firebase | ID token 1 hour; session cookie its own TTL (5 min–14 d); both bounded by revocation facts on re-checked routes |
 | Auth0, Cognito, Okta, Keycloak | the access/ID token lifetime you configure — keep it short |
 | Clerk | the session token's short lifetime (refreshed by the frontend SDK) |
 
@@ -2227,7 +2332,8 @@ and owns that mapping's staleness.
 
 | case | policy |
 |---|---|
-| phone-only subject | phone identifier, notification-only, verified iff `PhoneVerified`. The collision check runs against login/recovery phones. |
+| Firebase anonymous users | denied by the preset's `DenySignIn` (`external_subject_denied`, reason `sign_in_method`). Allowing them needs identifier-less provisioning across four stores (F3). An anonymous → email upgrade keeps the uid, so the first accepted token is the upgraded one. |
+| phone-only subject | phone identifier, notification-only, verified iff `PhoneVerified` (Firebase: always). The collision check runs against login/recovery phones. |
 | unverified email | notification-only, UNVERIFIED: `Resolve` omits it and invitations cannot match it. `RequireVerifiedEmail` denies at verification; `VerifiedEmail()` denies per route. The collision check still runs on the address. A later verified token does not refresh the stored identifier (F5). |
 | no email and no phone | denied (reason `no_identifier`). |
 | email already used to log in natively | denied + `external_subject_collision`; an operator links explicitly with `ExternalSubjects.Link` from host code (no bundled route). Auto-linking is out. |
@@ -2368,6 +2474,7 @@ code, 2026-10-24):
 | IdP | what it emits | mapping |
 |---|---|---|
 | Auth0 | `amr: ["mfa"]` after a second factor (`integrations/authentication/auth0/auth0.go:57`, asserted at `auth0_test.go:94-104`) | `auth0.Profile` defaults |
+| Firebase | `firebase.sign_in_second_factor` when MFA was used; no `amr` (`integrations/authentication/firebase/firebase.go:249`) | `firebase.New` flag, or `firebase.Profile`'s `MFAFlag` (`firebase/profile.go:33`) |
 | Google | **unknown** — run the self-check | — |
 | Okta | **unknown** — run the self-check | — |
 | Entra ID | **unknown** — run the self-check | — |
@@ -3273,6 +3380,7 @@ fault records it again).
 
 | Provider | What `MaxAuthenticationAge` bounds | with `RequireAuthenticationTime` |
 |---|---|---|
+| Firebase (`auth_time` always asserted, the original sign-in) | an absolute cap on the provider session — the control that bounds "an external admin's IdP session survives revoke-all" | unchanged: always asserted |
 | go-oidc | `auth_time` when the IdP sends it (request it with `max_age`), else `iat` — then only the token's age, which `exp` already bounds | denied (`authenticated_at_unasserted`) unless the IdP sends `auth_time` — request it with `max_age` or `prompt` |
 | auth0 | as go-oidc: an `auth_time` cap only when the tenant asserts it | as go-oidc |
 | a provider sending neither claim | every token is denied (`authenticated_at_missing`); boot cannot detect it | the same |
@@ -3281,7 +3389,7 @@ fault records it again).
 `ExternalProvider.RequireAuthenticationTime` (opt-in, default off) is how a
 bound becomes a sign-in bound only: the core reads
 `sdkauth.Identity.AuthTimeAsserted` (sdk v0.24.0), which the sdk's `OIDC`
-provider sets when `auth_time` was asserted and leaves false on the
+provider and Firebase set when `auth_time` was asserted and leave false on the
 `iat` fallback. Set without a positive `MaxAuthenticationAge` it is
 `sdk.ErrInvalidInput` at construction. Do not set it on a Google-ID-token
 issuer that does not request `auth_time`: every token is denied. In production a

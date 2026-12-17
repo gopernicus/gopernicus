@@ -9,6 +9,7 @@ use (
 	./examples/minimal
 	./examples/production-baseline
 	./integrations/authentication/auth0
+	./integrations/authentication/firebase
 	./integrations/cryptids/bcrypt
 	./integrations/cryptids/go-oidc
 	./integrations/cryptids/go-webauthn

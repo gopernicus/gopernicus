@@ -1,8 +1,8 @@
 // Package gooidc is a bearer-JWT verification connector wrapping exactly one
 // third-party library, github.com/coreos/go-oidc/v3. Its Verifier
 // structurally satisfies the sdk-owned cryptids.JWTVerifier port for tokens
-// minted by an external OpenID Connect issuer (Auth0, Clerk, Cognito, Okta,
-// Keycloak, or the oidctest dev issuer).
+// minted by an external OpenID Connect issuer (Firebase Auth, Auth0, Clerk,
+// Cognito, Okta, Keycloak, or the oidctest dev issuer).
 //
 // go-oidc owns discovery, JWS parsing and the signature check. The connector
 // owns the key set and every check go-oidc leaves to the caller:
