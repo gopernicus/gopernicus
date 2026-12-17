@@ -57,7 +57,7 @@ export type Client = ReturnType<typeof createClient>;
 
 /** Creates a client for the cms admin JSON API. */
 export function createClient(options: ClientOptions = {}) {
-  const base = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
+  const base = trimTrailingSlashes(options.baseUrl ?? DEFAULT_BASE_URL);
   const doFetch = options.fetch ?? globalThis.fetch.bind(globalThis);
 
   async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -186,4 +186,11 @@ async function errorBody(res: Response): Promise<ErrorBody> {
     // Not JSON: a proxy or the gate answered. Fall through.
   }
   return { message: text.trim() || res.statusText || `HTTP ${res.status}` };
+}
+
+/** s without its trailing slashes; a loop, not a regex, so it stays linear. */
+function trimTrailingSlashes(s: string): string {
+  let end = s.length;
+  while (end > 0 && s.charCodeAt(end - 1) === 47) end--;
+  return s.slice(0, end);
 }

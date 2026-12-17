@@ -70,7 +70,7 @@ export function routePath(route: Route): string {
 
 /** A base path without a trailing slash; "/" and "" both mean the site root (""). */
 export function normalizeBase(basePath: string): string {
-  const b = basePath.replace(/\/+$/, "");
+  const b = trimTrailingSlashes(basePath);
   return b === "" ? "" : b.startsWith("/") ? b : "/" + b;
 }
 
@@ -95,4 +95,11 @@ export function appPath(base: string, pathname: string): string | null {
 
 function split(path: string): string[] {
   return path.split("/").filter((s) => s !== "");
+}
+
+/** s without its trailing slashes; a loop, not a regex, so it stays linear. */
+function trimTrailingSlashes(s: string): string {
+  let end = s.length;
+  while (end > 0 && s.charCodeAt(end - 1) === 47) end--;
+  return s.slice(0, end);
 }
