@@ -6660,6 +6660,21 @@ against the live Auth emulator.
   go1.26.12. The vuln gate is clean in every module.
 - **Migration:** none. Bump the modules you use; build with go1.26.12 or later.
 - **Residuals:**
-  - `integrations/authentication/firebase` carries the fix on `main` but has no tag: it is being
-    retired.
+  - `integrations/authentication/firebase` carried the fix on `main` with no tag while it was being
+    retired. The retirement was reversed (#410); the fix shipped as firebase v0.3.1 (AUDIT-087).
   - The standard-library advisories are fixed only by the host's own Go toolchain.
+
+## AUDIT-087: The Firebase Auth adapter's `x/net` patch (#404, #410)
+
+- **Status:** released as `integrations/authentication/firebase` v0.3.1 at `4d6c4aa6`. Record:
+  `RELEASING.md`, "Firebase Auth adapter: the `x/net` patch it missed (#404, #410 — published
+  2026-12-17)".
+- **Module:** dependency requirements only; no exported symbol changed.
+- **Old behavior:** v0.3.0 required `golang.org/x/net` v0.60.0 (GO-2026-7051, GO-2026-7052).
+- **New behavior:** `x/net` v0.64.0. The vuln gate is clean.
+- **Migration:** none. Bump to v0.3.1.
+- **Residuals:**
+  - #407 and #408 retired the module by mistake, and #410 reverted them. The AUDIT-086 entry that
+    #408 added went with that revert, so that number is unused.
+  - The archive ref `archive/firebase-auth-2026-12-16` from the retirement still exists. It is
+    harmless and points at a commit where the module is present.

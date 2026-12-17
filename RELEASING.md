@@ -1,5 +1,28 @@
 # Releasing gopernicus modules
 
+## Firebase Auth adapter: the `x/net` patch it missed (#404, #410 — integrations/authentication/firebase v0.3.1 — published 2026-12-17)
+
+**Status: released.** **PATCH, dependency bumps only; no API change.**
+
+- `golang.org/x/net` v0.64.0 (GO-2026-7051, GO-2026-7052), with the `x/crypto`, `x/sync`, `x/sys` and
+  `x/text` bumps it pulls in. These are the only changes since v0.3.0.
+- The adapter was retired by #407 and #408 on 2026-12-16, by a misread ruling: the owner meant the
+  Firestore stores, which were already gone. #410 reverted both exactly, so the module is back as it
+  was, and it stays a supported authentication integration.
+
+**Host note.** Hosts on firebase v0.3.0 bump to v0.3.1. Until then, a v0.3.0 host needs
+`golang.org/x/net` v0.64.0 or later in its own `go.mod`.
+
+| Step | Tag | Tag object → commit | PR | `live-stores` on `main` | Cold verification |
+|---|---|---|---|---|---|
+| 1 | `integrations/authentication/firebase/v0.3.1` | `55ada298` → `4d6c4aa6` | #404, #410 | not needed (no store change) | OK; proxy serves v0.3.1 at `4d6c4aa6` |
+
+Annotated, not signed. Before tagging, the module passed `GOWORK=off` `go vet` (default and
+`-tags=emulator`) and `go test -race` at `4d6c4aa6`, with no `replace` lines. The emulator leg
+(`make dev-firebase`, `-tags=emulator`) passed on the same commit. **Run and look.** A fresh module
+requiring only firebase v0.3.1 builds from the proxy, resolves `x/net` v0.64.0, and passes
+`go mod verify`.
+
 ## Vulnerability patches for four integrations (#403, #404 — gcs v0.3.1, otel v0.9.1, go-oidc v0.2.1, oauth/google v0.3.1 — published 2026-12-16)
 
 **Status: released.** **PATCH, dependency bumps only; no API change.**
@@ -10,8 +33,9 @@
   `x/text` bumps it pulls in: `integrations/filestorage/gcs`, `integrations/tracing/otel`.
 - `github.com/go-jose/go-jose/v4` v4.1.6 (GO-2026-6810, GO-2026-6812, GO-2026-6813):
   `integrations/cryptids/go-oidc`, `integrations/oauth/google`.
-- `integrations/authentication/firebase` got the same `x/net` bump on `main` but is **not tagged**:
-  Firebase is being retired, by owner ruling (2026-12-16).
+- `integrations/authentication/firebase` got the same `x/net` bump on `main` but was **not tagged**
+  here: it was then being retired. The retirement was reversed (#410), and the fix shipped as
+  firebase v0.3.1; see that entry above.
 
 **Host note.** Bump whichever of the four you use. A host should also build with go1.26.12 or
 later: the standard-library advisories are fixed by the host's toolchain, not by these modules.
