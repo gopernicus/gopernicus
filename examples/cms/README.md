@@ -74,7 +74,7 @@ it). `make run` exports `APP_RUNTIME_MODE=development`; a direct run prefixes it
 | var | meaning |
 |---|---|
 | `APP_RUNTIME_MODE` | `development` or `production`, process environment only (never `.env`) |
-| `TURSO_DATABASE_URL` | `libsql://<db>.turso.io` |
+| `TURSO_DATABASE_URL` | `libsql://<db>.turso.io`, or a local `file:cms.db` (the pure-Go SQLite driver is linked in) |
 | `TURSO_AUTH_TOKEN` | Turso auth token |
 | `HOST`, `PORT` | listen address (default `localhost:8080`) |
 | `SHUTDOWN_TIMEOUT` | graceful-drain window (default `10s`) |
@@ -84,6 +84,9 @@ it). `make run` exports `APP_RUNTIME_MODE=development`; a direct run prefixes it
 | `MEDIA_DIR` | disk path for uploaded assets (default `media-data`) |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD` | email delivery; unset ⇒ console sender (logs mail) |
 | `CMS_MAIL_FROM`, `CMS_CONTACT_TO` | From address + operator inbox for contact inquiries |
+| `CMS_ADMIN_PATH` | the admin path; the admin API and preview move under it (default `admin`; the goth admin pages are unaffected: they sit at the root, `/{type}`, `/terms`, `/menus`, `/media`) |
+| `CMS_ADMIN_DIST` | development only: a built React admin directory, served at the admin path through `cms.AdminHandler` |
+| `CMS_ADMIN_SHOWCASE` | development only: `1` adds a `showcase` type with a field of every core kind, for the admin's browser tests |
 
 ## Make targets
 

@@ -10,6 +10,8 @@ export { useFieldValues } from "./useFieldValues.ts";
 export { fieldValuesReducer, initFieldValues } from "./state.ts";
 export type { FieldValues, FieldValuesAction, FieldValuesState } from "./state.ts";
 export { formMessage } from "./errors.ts";
+export { errorsUnder, fieldAt } from "./fieldErrors.ts";
+export type { FieldErrors } from "./fieldErrors.ts";
 export {
   allowedBlocks, canNest, collectIds, duplicateBlock, duplicateListItem, insertAt,
   MAX_ITEM_ID_LENGTH, MAX_NESTING_DEPTH, moveItem, newId, reMintData, removeAt,

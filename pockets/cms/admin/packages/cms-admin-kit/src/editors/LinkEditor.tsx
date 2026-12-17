@@ -5,7 +5,7 @@ import { asLink, linkToValue, type LinkValue } from "../values.ts";
 import { EntryPicker, useEntryTitle } from "./pickers.tsx";
 
 /** A link: an href, an internal entry (which wins when it resolves), a label, new tab. */
-export function LinkEditor({ value, onChange, id, describedBy }: EditorProps) {
+export function LinkEditor({ value, onChange, id, describedBy, invalid }: EditorProps) {
   // Local state, so a label typed before any target is kept (a link to
   // nowhere is unset on the wire).
   const [link, setLink] = useState<LinkValue>(() => asLink(value));
@@ -27,7 +27,7 @@ export function LinkEditor({ value, onChange, id, describedBy }: EditorProps) {
       <div className="gp-field">
         <label htmlFor={`${id}-href`}>URL</label>
         <input id={`${id}-href`} type="text" className="gp-input" inputMode="url" aria-describedby={[describedBy, hrefBad ? `${id}-href-error` : ""].filter(Boolean).join(" ") || undefined}
-          aria-invalid={hrefBad} value={link.href ?? ""} onChange={(e) => set({ href: e.target.value })} />
+          aria-invalid={hrefBad || invalid === true} value={link.href ?? ""} onChange={(e) => set({ href: e.target.value })} />
         {hrefBad && <p id={`${id}-href-error`} className="gp-error">Use a path starting with /, a #fragment, or an http(s), mailto: or tel: URL.</p>}
       </div>
       <div className="gp-field">

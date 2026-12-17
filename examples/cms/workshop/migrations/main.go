@@ -21,6 +21,8 @@ import (
 	"github.com/gopernicus/gopernicus/sdk/pkg/logging"
 
 	tursodb "github.com/gopernicus/gopernicus/integrations/datastores/turso"
+	// The pure-Go SQLite driver, for a local "file:" TURSO_DATABASE_URL.
+	_ "github.com/gopernicus/gopernicus/integrations/datastores/turso/localfile"
 )
 
 // migrationsFS embeds the host's own copy of the migrations (pocket-scaffolded

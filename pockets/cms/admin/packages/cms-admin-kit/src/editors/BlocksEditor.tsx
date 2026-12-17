@@ -3,6 +3,7 @@ import type { BlockDef, JsonValue } from "@gopernicus/cms-client";
 import { useKit, type EditorProps } from "../context.tsx";
 import { FieldList } from "../FieldEditor.tsx";
 import { CloseButton, Confirm, Modal } from "../Modal.tsx";
+import { errorsUnder } from "../fieldErrors.ts";
 import { allowedBlocks, canNest, duplicateBlock, insertAt, moveItem, newId, removeAt, type Block } from "../tree.ts";
 import { useMoveFocus } from "./useMoveFocus.ts";
 
@@ -16,7 +17,7 @@ function preview(b: Block, def: BlockDef | undefined): string {
 }
 
 /** The block tree: blocks as collapsible cards, added from the slot's allowed types, reordered with buttons. */
-export function BlocksEditor({ field, value, onChange, id, depth }: EditorProps) {
+export function BlocksEditor({ field, value, onChange, id, depth, errors, invalid }: EditorProps) {
   const { schema, announce } = useKit();
   const items = Array.isArray(value) ? (value as unknown as Block[]) : [];
   const allowed = allowedBlocks(field, schema.blocks);
@@ -67,7 +68,7 @@ export function BlocksEditor({ field, value, onChange, id, depth }: EditorProps)
                 </summary>
                 <div className="gp-block__body">
                   {def ? (
-                    <FieldList fields={def.fields} values={b.data} onChange={(k, v) => setData(i, k, v)} depth={depth + 1} idPrefix={`${id}-${b.id}`} />
+                    <FieldList fields={def.fields} values={b.data} onChange={(k, v) => setData(i, k, v)} depth={depth + 1} idPrefix={`${id}-${b.id}`} errors={errorsUnder(errors, b.id)} />
                   ) : (
                     <p className="gp-error">Block type “{b.type}” is not registered; its data is kept as is.</p>
                   )}
@@ -85,9 +86,9 @@ export function BlocksEditor({ field, value, onChange, id, depth }: EditorProps)
       </ol>
       {items.length === 0 && <p className="gp-help">No blocks yet.</p>}
       {allowed.length === 1 ? (
-        <button ref={addButton} type="button" className="gp-button" onClick={() => add(allowed[0]!)}>Add {allowed[0]!.label || allowed[0]!.type} block</button>
+        <button ref={addButton} type="button" className="gp-button" aria-invalid={invalid || undefined} onClick={() => add(allowed[0]!)}>Add {allowed[0]!.label || allowed[0]!.type} block</button>
       ) : (
-        <button ref={addButton} type="button" className="gp-button" disabled={allowed.length === 0} onClick={() => setAdding(true)}>Add block to {slot.toLowerCase()}</button>
+        <button ref={addButton} type="button" className="gp-button" aria-invalid={invalid || undefined} disabled={allowed.length === 0} onClick={() => setAdding(true)}>Add block to {slot.toLowerCase()}</button>
       )}
       <Modal open={adding} title={`Add a block to ${slot.toLowerCase()}`} onClose={(v) => {
         setAdding(false);

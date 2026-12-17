@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "types": ["node"],
+    "paths": {
+      "@gopernicus/cms-client": ["../cms-client/src/index.ts"],
+      "@gopernicus/cms-admin-kit": ["../cms-admin-kit/src/index.ts"]
+    }
+  },
+  "include": ["src", "e2e"]
+}

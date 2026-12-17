@@ -1,0 +1,55 @@
+{
+  "name": "@gopernicus/cms-admin",
+  "version": "0.0.0",
+  "description": "The stock React admin app for the gopernicus cms: shell, entry list, editor and publish.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": [
+    "*.css"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./admin.css": "./dist/admin.css"
+  },
+  "files": [
+    "dist"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gopernicus/gopernicus.git",
+    "directory": "pockets/cms/admin/packages/cms-admin"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && node --input-type=module -e \"import {copyFileSync} from 'node:fs'; copyFileSync('src/admin.css', 'dist/admin.css')\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test \"src/**/*.test.ts\"",
+    "e2e": "BASE=/studio node e2e/build.mjs && playwright test -c e2e/playwright.config.ts"
+  },
+  "peerDependencies": {
+    "@gopernicus/cms-admin-kit": "workspace:^",
+    "@gopernicus/cms-client": "workspace:^",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@gopernicus/cms-admin-kit": "workspace:*",
+    "@gopernicus/cms-client": "workspace:*",
+    "@playwright/test": "1.66.0",
+    "@tiptap/core": "3.35.2",
+    "@tiptap/extension-link": "3.35.2",
+    "@tiptap/pm": "3.35.2",
+    "@tiptap/react": "3.35.2",
+    "@tiptap/starter-kit": "3.35.2",
+    "@types/node": "26.6.12",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "esbuild": "0.28.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "typescript": "7.0.2"
+  }
+}

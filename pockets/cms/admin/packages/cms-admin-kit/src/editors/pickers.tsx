@@ -8,7 +8,8 @@ import { CloseButton, Modal, useModalClose } from "../Modal.tsx";
 
 export interface MediaPickerProps {
   open: boolean;
-  onClose(asset: Asset | null): void;
+  /** warning is set when the chosen upload went through but something after it failed. */
+  onClose(asset: Asset | null, warning?: string): void;
 }
 
 /** Lists image assets to choose from, with an upload. */
@@ -17,7 +18,9 @@ export function MediaPicker({ open, onClose }: MediaPickerProps) {
   const [assets, setAssets] = useState<Asset[] | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [alt, setAlt] = useState("");
   const uploadId = useId();
+  const altId = useId();
   // The upload finishes outside the dialog's render, so it closes the dialog
   // through a ref its body fills in.
   const closeWith = useRef<((v: string) => void) | null>(null);
@@ -26,6 +29,7 @@ export function MediaPicker({ open, onClose }: MediaPickerProps) {
     if (!open) return;
     let live = true;
     setError("");
+    setAlt("");
     client.media.list().then(
       (r) => live && setAssets(r.items.filter((a) => a.content_type.startsWith("image/"))),
       (e: unknown) => live && setError(formMessage(e)),
@@ -37,7 +41,15 @@ export function MediaPicker({ open, onClose }: MediaPickerProps) {
     setBusy(true);
     setError("");
     try {
+      // The upload is kept and chosen even when its alt text then fails to save.
       uploaded.current = await client.media.upload(file);
+      if (alt.trim() && client.media.updateAlt) {
+        try {
+          uploaded.current = await client.media.updateAlt(uploaded.current.id, alt.trim());
+        } catch {
+          warning.current = "Image uploaded; alt text not saved.";
+        }
+      }
       closeWith.current?.(uploaded.current.id);
     } catch (e) {
       setError(formMessage(e));
@@ -47,12 +59,22 @@ export function MediaPicker({ open, onClose }: MediaPickerProps) {
   }
 
   const uploaded = useRef<Asset | null>(null);
+  const warning = useRef<string | undefined>(undefined);
   return (
     <Modal open={open} title="Choose an image" className="gp-dialog--wide" onClose={(v) => {
-      const a = uploaded.current?.id === v ? uploaded.current : assets?.find((x) => x.id === v);
+      const fromUpload = uploaded.current?.id === v;
+      const a = fromUpload ? uploaded.current : assets?.find((x) => x.id === v);
+      const w = fromUpload ? warning.current : undefined;
       uploaded.current = null;
-      onClose(a ?? null);
+      warning.current = undefined;
+      onClose(a ?? null, w);
     }}>
+      {client.media.updateAlt && <div className="gp-field">
+        <label htmlFor={altId}>Alt text for the upload</label>
+        <p id={`${altId}-help`} className="gp-help">Describe the image for people who cannot see it. Leave it empty for a decorative image.</p>
+        <input id={altId} type="text" className="gp-input" aria-describedby={`${altId}-help`} disabled={busy}
+          value={alt} onChange={(e) => setAlt(e.target.value)} />
+      </div>}
       <div className="gp-field">
         <label htmlFor={uploadId}>Upload an image</label>
         <input id={uploadId} type="file" accept="image/*" disabled={busy}
@@ -156,11 +178,12 @@ export function useEntryTitle(id: string): string {
 // The field's <label for> would name a picker button by the field alone, hiding
 // its visible text ("Choose image"); naming it by itself then the label keeps
 // the visible text in the accessible name (WCAG 2.5.3).
-export function ImageEditor({ value, onChange, id, labelId, describedBy }: EditorProps) {
-  const { client } = useKit();
+export function ImageEditor({ value, onChange, id, labelId, describedBy, invalid }: EditorProps) {
+  const { client, announce } = useKit();
   const assetId = typeof value === "string" ? value : "";
   const [asset, setAsset] = useState<Asset | null>(null);
   const [open, setOpen] = useState(false);
+  const [warning, setWarning] = useState("");
 
   useEffect(() => {
     if (!assetId) { setAsset(null); return; }
@@ -178,17 +201,18 @@ export function ImageEditor({ value, onChange, id, labelId, describedBy }: Edito
         </figure>
       ) : assetId ? <p className="gp-help">Image {assetId}</p> : <p className="gp-help">No image chosen.</p>}
       <div className="gp-actions">
-        <button id={id} type="button" className="gp-button" aria-labelledby={`${id} ${labelId}`} aria-describedby={describedBy} onClick={() => setOpen(true)}>
+        <button id={id} type="button" className="gp-button" aria-labelledby={`${id} ${labelId}`} aria-describedby={describedBy} aria-invalid={invalid || undefined} onClick={() => setOpen(true)}>
           {assetId ? "Change image" : "Choose image"}
         </button>
         {assetId && <button type="button" className="gp-button" onClick={() => onChange(undefined)}>Remove image</button>}
       </div>
-      <MediaPicker open={open} onClose={(a) => { setOpen(false); if (a) onChange(a.id); }} />
+      {warning && <p className="gp-error">{warning}</p>}
+      <MediaPicker open={open} onClose={(a, w) => { setOpen(false); setWarning(w ?? ""); if (w) announce(w); if (a) onChange(a.id); }} />
     </div>
   );
 }
 
-export function RelationEditor({ field, value, onChange, id, labelId, describedBy }: EditorProps) {
+export function RelationEditor({ field, value, onChange, id, labelId, describedBy, invalid }: EditorProps) {
   const entryId = typeof value === "string" ? value : "";
   const title = useEntryTitle(entryId);
   const [open, setOpen] = useState(false);
@@ -196,7 +220,7 @@ export function RelationEditor({ field, value, onChange, id, labelId, describedB
     <div className="gp-picked">
       <p className="gp-help">{entryId ? title || "Loading…" : "No entry chosen."}</p>
       <div className="gp-actions">
-        <button id={id} type="button" className="gp-button" aria-labelledby={`${id} ${labelId}`} aria-describedby={describedBy} onClick={() => setOpen(true)}>
+        <button id={id} type="button" className="gp-button" aria-labelledby={`${id} ${labelId}`} aria-describedby={describedBy} aria-invalid={invalid || undefined} onClick={() => setOpen(true)}>
           {entryId ? "Change entry" : "Choose entry"}
         </button>
         {entryId && <button type="button" className="gp-button" onClick={() => onChange(undefined)}>Clear</button>}

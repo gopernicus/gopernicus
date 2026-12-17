@@ -3,11 +3,12 @@ import type { JsonValue } from "@gopernicus/cms-client";
 import { useKit, type EditorProps } from "../context.tsx";
 import { FieldList } from "../FieldEditor.tsx";
 import { Confirm } from "../Modal.tsx";
+import { errorsUnder } from "../fieldErrors.ts";
 import { canNest, duplicateListItem, insertAt, moveItem, newId, removeAt, type ListItem } from "../tree.ts";
 import { useMoveFocus } from "./useMoveFocus.ts";
 
 /** A repeater: items of the field's sub-fields, added, reordered and removed with buttons. */
-export function ListEditor({ field, value, onChange, id, depth }: EditorProps) {
+export function ListEditor({ field, value, onChange, id, depth, errors, invalid }: EditorProps) {
   const { schema, announce } = useKit();
   const items = Array.isArray(value) ? (value as unknown as ListItem[]) : [];
   const fields = field.fields ?? [];
@@ -43,7 +44,7 @@ export function ListEditor({ field, value, onChange, id, depth }: EditorProps) {
           <li key={it.id} className="gp-item">
             <fieldset>
               <legend>{label} {i + 1}</legend>
-              <FieldList fields={fields} values={it.data} onChange={(k, v) => setData(i, k, v)} depth={depth + 1} idPrefix={`${id}-${it.id}`} />
+              <FieldList fields={fields} values={it.data} onChange={(k, v) => setData(i, k, v)} depth={depth + 1} idPrefix={`${id}-${it.id}`} errors={errorsUnder(errors, it.id)} />
               <div className="gp-actions" aria-label={`${label} ${i + 1} actions`} role="group">
                 <button type="button" className="gp-button" data-gp-move={`${it.id}:up`} disabled={i === 0} onClick={() => move(i, i - 1)}>Move up</button>
                 <button type="button" className="gp-button" data-gp-move={`${it.id}:down`} disabled={i === items.length - 1} onClick={() => move(i, i + 1)}>Move down</button>
@@ -54,7 +55,7 @@ export function ListEditor({ field, value, onChange, id, depth }: EditorProps) {
           </li>
         ))}
       </ol>
-      <button ref={addButton} type="button" className="gp-button" onClick={() => { emit(insertAt(items, items.length, { id: newId(), data: {} })); announce(`${label} item ${items.length + 1} added.`); }}>
+      <button ref={addButton} type="button" className="gp-button" aria-invalid={invalid || undefined} onClick={() => { emit(insertAt(items, items.length, { id: newId(), data: {} })); announce(`${label} item ${items.length + 1} added.`); }}>
         Add {label.toLowerCase()} item
       </button>
       <Confirm

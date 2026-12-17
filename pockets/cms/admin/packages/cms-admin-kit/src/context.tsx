@@ -3,6 +3,7 @@
 
 import { createContext, useCallback, useContext, useMemo, useRef, type ComponentType, type ReactNode } from "react";
 import type { Asset, Entry, EntryListQuery, EntrySummary, Field, Items, JsonValue, Page, Schema } from "@gopernicus/cms-client";
+import type { FieldErrors } from "./fieldErrors.ts";
 
 /** The slice of @gopernicus/cms-client the kit's pickers call. A Client satisfies it. */
 export interface KitClient {
@@ -14,6 +15,8 @@ export interface KitClient {
     list(): Promise<Items<Asset>>;
     get(id: string): Promise<Asset>;
     upload(file: Blob, filename?: string): Promise<Asset>;
+    /** Optional: without it the media picker offers no alt text for uploads. */
+    updateAlt?(id: string, alt: string): Promise<Asset>;
   };
 }
 
@@ -27,8 +30,12 @@ export interface EditorProps {
   id: string;
   /** The id of the field's label element, for controls a <label for> cannot name. */
   labelId: string;
-  /** The help text's id, when the field has help. */
+  /** The ids of the field's help text and error message, when it has them. */
   describedBy: string | undefined;
+  /** True while the field has an error: set aria-invalid on the control. */
+  invalid?: boolean;
+  /** Errors inside a list or blocks value, keyed by "<itemId>.<path>". */
+  errors?: FieldErrors | undefined;
   /** Nesting level of list and blocks fields: 1 at the top. */
   depth: number;
 }

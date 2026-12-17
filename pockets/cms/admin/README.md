@@ -8,6 +8,7 @@ manager; this workspace is where they are written and tested.
 |---|---|
 | [`@gopernicus/cms-client`](packages/cms-client) | Typed client for the cms admin JSON API, with the contract check. No React. |
 | [`@gopernicus/cms-admin-kit`](packages/cms-admin-kit) | React field editors for every core kind, the block tree, and `kit.css`. React 19 and TipTap 3 are peers. |
+| [`@gopernicus/cms-admin`](packages/cms-admin) | The stock admin app: `createAdmin({ basePath, apiBase, loginUrl, branding }).mount(el)` or `<AdminApp>`, with the entry list, create, editor (Save, Publish, field errors) and `admin.css`. React 19 and the kit are peers. |
 
 ```sh
 pnpm install
@@ -28,6 +29,54 @@ real admin API. It is not part of `pnpm test`:
 
 ```sh
 cd packages/cms-admin-kit
+pnpm exec playwright install chromium firefox webkit
+pnpm e2e
+```
+
+## Using `@gopernicus/cms-admin`
+
+The client, the kit and React are peers, so the host installs them beside the
+admin (with TipTap 3, the kit's peer):
+
+```sh
+npm install @gopernicus/cms-admin @gopernicus/cms-admin-kit @gopernicus/cms-client \
+  react react-dom @tiptap/core @tiptap/pm @tiptap/react @tiptap/starter-kit @tiptap/extension-link
+```
+
+The host's entry module mounts it, and its page links `kit.css` then
+`admin.css`. The base path is fixed when the host builds the admin:
+
+```ts
+import { createAdmin } from "@gopernicus/cms-admin";
+
+createAdmin({ basePath: "/admin", loginUrl: "/login" }).mount(document.getElementById("root")!);
+```
+
+- `apiBase` defaults to `basePath + "/api"`.
+- A 401 when the admin starts sends the editor to `loginUrl` with
+  `?return_to=<path>`. With `loginUrl` unset, the admin shows a "You're signed
+  out" screen asking the editor to sign in again and reload.
+- A 401 on an action (Save, Publish, Delete) never leaves the screen: the
+  edits stay, the message says the session ended, and a sign-in link (when
+  `loginUrl` is set) opens in a new tab so the editor can retry.
+- A 403 is never a login: on start-up it is a "You don't have access" screen,
+  on an action its message shows in place.
+- Content-type slugs `api` and `preview` are reserved under the admin: the
+  cms serves its own routes at `{basePath}/api` and `{basePath}/preview`, so
+  the admin cannot show a list for a type with either slug.
+
+## Browser tests
+
+The admin's browser leg starts `examples/cms` on a fresh local libsql file
+(migrations first), with `CMS_ADMIN_PATH=studio`, `CMS_ADMIN_SHOWCASE=1` (a
+type with a field of every core kind) and `CMS_ADMIN_DIST` pointing at the
+bundle `e2e/build.mjs` writes for the base path `/studio`. It covers list,
+create, every field kind, save, reload, publish, the public page, a
+server-side field error, delete, a keyboard-only pass, axe on every screen
+and the CSP:
+
+```sh
+cd packages/cms-admin
 pnpm exec playwright install chromium firefox webkit
 pnpm e2e
 ```

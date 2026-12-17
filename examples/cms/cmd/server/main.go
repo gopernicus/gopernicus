@@ -15,7 +15,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/gopernicus/gopernicus/examples/cms/pockets/cms/inbound/theme"
 	tursodb "github.com/gopernicus/gopernicus/integrations/datastores/turso"
 	"github.com/gopernicus/gopernicus/integrations/tracing/otel"
 	"github.com/gopernicus/gopernicus/pockets"
@@ -31,6 +30,9 @@ import (
 	"github.com/gopernicus/gopernicus/sdk/pkg/web"
 	uigoth "github.com/gopernicus/gopernicus/ui/goth"
 	uigothassets "github.com/gopernicus/gopernicus/ui/goth/assets"
+
+	// The pure-Go SQLite driver, for a local "file:" TURSO_DATABASE_URL.
+	_ "github.com/gopernicus/gopernicus/integrations/datastores/turso/localfile"
 
 	// WebP joins PNG, JPEG and GIF in the decoders cms reads an upload's
 	// width and height with (see cms.Config.AllowedMediaTypes).
@@ -167,9 +169,16 @@ func run(ctx context.Context, log *slog.Logger, mode environment.Mode) error {
 	uigothStatic := web.NewStaticFileServer(uigothassets.FS, web.WithAssetPrefix("dist/"))
 	uigothStatic.AddRoutes(router, gothAssetBasePath)
 
+	// The development-only React admin wiring (CMS_ADMIN_DIST,
+	// CMS_ADMIN_SHOWCASE); off unless set.
+	dev, err := newStudio(mode)
+	if err != nil {
+		return err
+	}
+
 	// The public site renders through this host's own theme (html/template,
 	// copied from the pocket's starter); the host serves its assets.
-	siteTheme, err := theme.New()
+	siteTheme, err := dev.theme()
 	if err != nil {
 		return err
 	}
@@ -197,7 +206,11 @@ func run(ctx context.Context, log *slog.Logger, mode environment.Mode) error {
 	if err := environment.ParseEnvTags("", &cmsCfg); err != nil {
 		return err
 	}
+	dev.configure(&cmsCfg)
 	if err := cms.Register(mount, repos, cmsCfg); err != nil {
+		return err
+	}
+	if err := dev.mount(mount, cmsCfg); err != nil {
 		return err
 	}
 

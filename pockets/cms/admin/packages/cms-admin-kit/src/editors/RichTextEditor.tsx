@@ -4,7 +4,7 @@
 // underline are off. injectCSS is off, so the editor adds no <style> and the
 // admin's CSP keeps style-src 'self'.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { EditorContent, useEditor, useEditorState, type Editor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Link from "@tiptap/extension-link";
@@ -32,8 +32,17 @@ const CmsLink = Link.extend({
   isAllowedUri: (url) => safeHref(url),
 });
 
-export function RichTextEditor({ value, onChange, id, labelId, describedBy }: EditorProps) {
+export function RichTextEditor({ value, onChange, id, labelId, describedBy, invalid }: EditorProps) {
   const [linking, setLinking] = useState(false);
+  const surface = (): Record<string, string> => ({
+    id,
+    class: "gp-richtext__surface",
+    role: "textbox",
+    "aria-multiline": "true",
+    "aria-labelledby": labelId,
+    "aria-invalid": String(invalid === true),
+    ...(describedBy ? { "aria-describedby": describedBy } : {}),
+  });
   const editor = useEditor({
     extensions: [
       StarterKit.configure({
@@ -45,18 +54,15 @@ export function RichTextEditor({ value, onChange, id, labelId, describedBy }: Ed
     content: asDoc(value),
     injectCSS: false,
     immediatelyRender: true,
-    editorProps: {
-      attributes: {
-        id,
-        class: "gp-richtext__surface",
-        role: "textbox",
-        "aria-multiline": "true",
-        "aria-labelledby": labelId,
-        ...(describedBy ? { "aria-describedby": describedBy } : {}),
-      },
-    },
+    editorProps: { attributes: surface() },
     onUpdate: ({ editor: e }) => onChange(e.isEmpty ? undefined : (cleanDoc(e.getJSON() as JsonValue))),
   });
+  // The surface's attributes are read when the editor is made; an error that
+  // comes or goes later updates them in place.
+  useEffect(() => {
+    if (!editor.isDestroyed) editor.setOptions({ editorProps: { attributes: surface() } });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editor, invalid, describedBy]);
 
   return (
     <div className="gp-richtext">
