@@ -13,6 +13,7 @@ package richtext
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -99,7 +100,7 @@ func Parse(raw string) (Doc, error) {
 func ParseJSON(data []byte) (Doc, error) {
 	d, ok := decodeDoc(strings.TrimSpace(string(data)))
 	if !ok {
-		return Doc{}, fmt.Errorf("rich text must be a document object: %w", sdk.ErrInvalidInput)
+		return Doc{}, refuse("must be a rich-text document object")
 	}
 	return Normalize(d)
 }
@@ -171,7 +172,7 @@ func NormalizeString(raw string) (string, error) {
 // depth are refused with sdk.ErrInvalidInput.
 func Normalize(d Doc) (Doc, error) {
 	if d.Type != TypeDoc {
-		return Doc{}, fmt.Errorf("rich text root must be %q, got %q: %w", TypeDoc, d.Type, sdk.ErrInvalidInput)
+		return Doc{}, refuse(fmt.Sprintf("must have a %q root, got %q", TypeDoc, d.Type))
 	}
 	content, err := normalizeChildren(TypeDoc, d.Content, 1)
 	if err != nil {
@@ -204,13 +205,13 @@ func inlineSet() map[string]bool {
 
 func normalizeChildren(parent string, in []Node, depth int) ([]Node, error) {
 	if depth > MaxDepth {
-		return nil, fmt.Errorf("rich text nests deeper than %d: %w", MaxDepth, sdk.ErrInvalidInput)
+		return nil, refuse(fmt.Sprintf("nests deeper than %d levels", MaxDepth))
 	}
 	allowed := allowedChildren[parent]
 	out := make([]Node, 0, len(in))
 	for _, n := range in {
 		if !allowed[n.Type] {
-			return nil, fmt.Errorf("rich text node %q is not allowed inside %q: %w", n.Type, parent, sdk.ErrInvalidInput)
+			return nil, refuse(fmt.Sprintf("%q is not allowed inside %q", n.Type, parent))
 		}
 		norm, keep, err := normalizeNode(n, depth)
 		if err != nil {
@@ -241,7 +242,7 @@ func normalizeNode(n Node, depth int) (Node, bool, error) {
 	case TypeHeading:
 		level, ok := intAttr(n.Attrs, "level")
 		if !ok || level < MinHeadingLevel || level > MaxHeadingLevel {
-			return Node{}, false, fmt.Errorf("rich text heading level must be %d–%d: %w", MinHeadingLevel, MaxHeadingLevel, sdk.ErrInvalidInput)
+			return Node{}, false, refuse(fmt.Sprintf("heading level must be %d–%d", MinHeadingLevel, MaxHeadingLevel))
 		}
 		content, err := normalizeChildren(n.Type, n.Content, depth+1)
 		if err != nil {
@@ -288,7 +289,7 @@ func normalizeMarks(in []Mark) ([]Mark, error) {
 			}
 			out = append(out, Mark{Type: MarkLink, Attrs: attrs})
 		default:
-			return nil, fmt.Errorf("rich text mark %q is not allowed: %w", m.Type, sdk.ErrInvalidInput)
+			return nil, refuse(fmt.Sprintf("mark %q is not allowed", m.Type))
 		}
 	}
 	return out, nil
@@ -302,12 +303,12 @@ func normalizeLinkAttrs(attrs map[string]any) (map[string]any, error) {
 	href = strings.TrimSpace(href)
 	entryID = strings.TrimSpace(entryID)
 	if href == "" && entryID == "" {
-		return nil, fmt.Errorf("rich text link needs an href or an entryID: %w", sdk.ErrInvalidInput)
+		return nil, refuse("a link needs an href or an entry")
 	}
 	out := map[string]any{}
 	if href != "" {
 		if !SafeHref(href) {
-			return nil, fmt.Errorf("rich text link href %q is not an allowed URL: %w", href, sdk.ErrInvalidInput)
+			return nil, refuse("has a link that is not an allowed URL")
 		}
 		out["href"] = href
 	}
@@ -358,4 +359,23 @@ func SafeHref(href string) bool {
 		}
 	}
 	return false
+}
+
+// refuse builds a refusal of a rich-text value. It names no field: the caller
+// knows which field holds the document and re-homes it there with RefuseAt.
+func refuse(message string) error {
+	return sdk.Refuse("", sdk.CodeInvalidFormat, message)
+}
+
+// RefuseAt re-homes a refusal from this package (Parse, ParseJSON, Normalize,
+// NormalizeString) at field, keeping its message, so the caller's response
+// names the field that holds the document. Any other error is wrapped with the
+// field name and returned.
+func RefuseAt(field string, err error) error {
+	var ve *sdk.ValidationError
+	if errors.As(err, &ve) && len(ve.Violations) > 0 {
+		v := ve.Violations[0]
+		return sdk.Refuse(field, v.Code, v.Message)
+	}
+	return fmt.Errorf("%s: %w", field, err)
 }

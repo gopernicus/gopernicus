@@ -299,6 +299,8 @@ func Register(m pockets.Mount, repos Repositories, cfg Config) error {
 	// The admin JSON API (the goth-free admin's server half) and the preview
 	// route mount whenever the admin is enabled, with or without Views.
 	if gated || cfg.AdminUngatedAcknowledged {
+		// Preview renders an entry's working copy through the Theme.
+		preview := inbound.MountPreview(m.Router, cfg.AdminPrefix(), inboundDeps, cfg.AdminMiddleware)
 		adminapi.Mount(m.Router, adminapi.Deps{
 			Prefix:         cfg.AdminPrefix() + "/api",
 			Registry:       registry,
@@ -310,9 +312,8 @@ func Register(m pockets.Mount, repos Repositories, cfg Config) error {
 			MaxUploadBytes: cfg.MaxUploadBytes,
 			PageCache:      cfg.Cache,
 			Logger:         m.Logger,
+			Preview:        preview,
 		}, cfg.AdminMiddleware)
-		// Preview renders an entry's working copy through the Theme.
-		inbound.MountPreview(m.Router, cfg.AdminPrefix(), inboundDeps, cfg.AdminMiddleware)
 	}
 
 	// An acknowledged ungated admin always mounts (the admin API needs no

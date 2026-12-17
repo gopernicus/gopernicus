@@ -3,11 +3,14 @@ package cms_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
 
+	"github.com/gopernicus/gopernicus/pockets"
 	"github.com/gopernicus/gopernicus/pockets/cms"
+	"github.com/gopernicus/gopernicus/sdk/pkg/web"
 )
 
 var adminDist = fstest.MapFS{
@@ -87,5 +90,60 @@ func TestAdminHandler_WidensAndRefuses(t *testing.T) {
 	}
 	if _, err := cms.AdminHandler(nil, cms.AdminHandlerOptions{}); err == nil {
 		t.Error("a nil dist was accepted")
+	}
+}
+
+func TestMountAdmin_RedirectsTheBarePrefix(t *testing.T) {
+	h, err := cms.AdminHandler(adminDist, cms.AdminHandlerOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gated []string
+	gate := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gated = append(gated, r.URL.Path)
+			next.ServeHTTP(w, r)
+		})
+	}
+	r := web.NewWebHandler()
+	cms.MountAdmin(pockets.Mount{Router: r}, cms.Config{AdminPath: "studio", AdminMiddleware: []web.Middleware{gate}}, h)
+
+	rec := serveAdmin(t, r, "/studio?tab=1")
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/studio/?tab=1" {
+		t.Fatalf("bare prefix = %d Location %q, want 302 to /studio/?tab=1", rec.Code, rec.Header().Get("Location"))
+	}
+	rec = serveAdmin(t, r, "/studio/")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `id="root"`) {
+		t.Fatalf("prefix/ = %d %q, want index.html", rec.Code, rec.Body.String())
+	}
+	if rec = serveAdmin(t, r, "/studio/entries/abc"); rec.Code != http.StatusOK {
+		t.Fatalf("client route = %d, want 200", rec.Code)
+	}
+	if want := []string{"/studio", "/studio/", "/studio/entries/abc"}; !slices.Equal(gated, want) {
+		t.Errorf("gated paths = %v, want %v", gated, want)
+	}
+}
+
+func TestMountAdmin_FollowsTheAdminPosture(t *testing.T) {
+	h, err := cms.AdminHandler(adminDist, cms.AdminHandlerOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name               string
+		acknowledged       bool
+		wantBare, wantRoot int
+	}{
+		{"no gate, not acknowledged: nothing mounts", false, http.StatusNotFound, http.StatusNotFound},
+		{"no gate, acknowledged: mounted", true, http.StatusFound, http.StatusOK},
+	} {
+		r := web.NewWebHandler()
+		cms.MountAdmin(pockets.Mount{Router: r}, cms.Config{AdminPath: "studio", AdminUngatedAcknowledged: tc.acknowledged}, h)
+		if got := serveAdmin(t, r, "/studio").Code; got != tc.wantBare {
+			t.Errorf("%s: /studio = %d, want %d", tc.name, got, tc.wantBare)
+		}
+		if got := serveAdmin(t, r, "/studio/").Code; got != tc.wantRoot {
+			t.Errorf("%s: /studio/ = %d, want %d", tc.name, got, tc.wantRoot)
+		}
 	}
 }

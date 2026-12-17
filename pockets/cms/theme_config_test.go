@@ -1,7 +1,10 @@
 package cms
 
 import (
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -148,6 +151,39 @@ func TestConfig_AdminPath(t *testing.T) {
 		err := Register(pockets.Mount{Router: newRecordingRegistrar()}, Repositories{}, Config{AdminUngatedAcknowledged: true, AdminPath: bad})
 		if !errors.Is(err, sdk.ErrInvalidInput) {
 			t.Errorf("AdminPath %q: Register = %v, want ErrInvalidInput", bad, err)
+		}
+	}
+}
+
+func TestRegister_PreviewCapabilityMatchesTheRoute(t *testing.T) {
+	var got ThemeSchema
+	for _, tc := range []struct {
+		name  string
+		theme Theme
+	}{
+		{"with a theme", checkTheme{got: &got}},
+		{"without a theme", nil},
+	} {
+		h := web.NewWebHandler()
+		if err := Register(pockets.Mount{Router: h}, Repositories{}, Config{AdminUngatedAcknowledged: true, Theme: tc.theme}); err != nil {
+			t.Fatalf("%s: Register: %v", tc.name, err)
+		}
+		routed := slices.ContainsFunc(h.Routes(), func(r web.Route) bool {
+			return r.Method == http.MethodGet && r.Pattern == "/admin/preview/{id}"
+		})
+		req := httptest.NewRequest(http.MethodGet, "/admin/api/schema", nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		var schema struct {
+			Capabilities struct {
+				Preview bool `json:"preview"`
+			} `json:"capabilities"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &schema); err != nil || rec.Code != http.StatusOK {
+			t.Fatalf("%s: schema = %d %s (%v)", tc.name, rec.Code, rec.Body.String(), err)
+		}
+		if schema.Capabilities.Preview != routed || routed != (tc.theme != nil) {
+			t.Errorf("%s: capabilities.preview = %v, preview routed = %v", tc.name, schema.Capabilities.Preview, routed)
 		}
 	}
 }

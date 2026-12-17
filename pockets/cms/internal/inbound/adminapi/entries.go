@@ -280,7 +280,7 @@ func decodeBody(raw json.RawMessage) (string, error) {
 		return "", nil
 	}
 	if _, err := richtext.ParseJSON(raw); err != nil {
-		return "", fmt.Errorf("body: %w", err)
+		return "", richtext.RefuseAt("body", err)
 	}
 	return string(raw), nil
 }

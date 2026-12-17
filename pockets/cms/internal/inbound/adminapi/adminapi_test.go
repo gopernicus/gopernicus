@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -211,15 +212,20 @@ func TestGuard(t *testing.T) {
 		method  string
 		site    string
 		ctype   string
+		body    string
 		gate    bool
 		want    int
 		wantErr string
 	}{
-		{"cross-site POST refused before the gate", "POST", "cross-site", "application/json", true, http.StatusForbidden, "cross-origin"},
-		{"form POST refused", "POST", "same-origin", "application/x-www-form-urlencoded", false, http.StatusUnsupportedMediaType, "application/json"},
-		{"bodiless POST still needs JSON", "POST", "same-origin", "", false, http.StatusUnsupportedMediaType, "application/json"},
-		{"same-origin JSON reaches the gate", "POST", "same-origin", "application/json; charset=utf-8", true, http.StatusUnauthorized, ""},
-		{"cross-site GET is a safe read", "GET", "cross-site", "", false, http.StatusOK, ""},
+		{"cross-site POST refused before the gate", "POST", "cross-site", "application/json", `{}`, true, http.StatusForbidden, "cross-origin"},
+		{"form POST refused", "POST", "same-origin", "application/x-www-form-urlencoded", `{}`, false, http.StatusUnsupportedMediaType, "application/json"},
+		{"empty form POST refused", "POST", "same-origin", "application/x-www-form-urlencoded", "", false, http.StatusUnsupportedMediaType, "application/json"},
+		{"text/plain body refused", "POST", "same-origin", "text/plain", `{}`, false, http.StatusUnsupportedMediaType, "application/json"},
+		{"untyped POST with a body still needs JSON", "POST", "same-origin", "", `{}`, false, http.StatusUnsupportedMediaType, "application/json"},
+		{"bodiless untyped DELETE reaches the gate", "DELETE", "same-origin", "", "", true, http.StatusUnauthorized, ""},
+		{"bodiless untyped cross-site DELETE refused", "DELETE", "cross-site", "", "", true, http.StatusForbidden, "cross-origin"},
+		{"same-origin JSON reaches the gate", "POST", "same-origin", "application/json; charset=utf-8", `{}`, true, http.StatusUnauthorized, ""},
+		{"cross-site GET is a safe read", "GET", "cross-site", "", "", false, http.StatusOK, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mw []web.Middleware
@@ -228,10 +234,17 @@ func TestGuard(t *testing.T) {
 			}
 			h := newAPI(t, mw...)
 			path := Prefix + "/schema"
-			if tc.method == "POST" {
+			switch tc.method {
+			case "POST":
 				path = Prefix + "/entries"
+			case "DELETE":
+				path = Prefix + "/entries/missing"
 			}
-			req := httptest.NewRequest(tc.method, path, strings.NewReader(`{}`))
+			var body io.Reader // nil: a bodiless request, as the server builds one
+			if tc.body != "" {
+				body = strings.NewReader(tc.body)
+			}
+			req := httptest.NewRequest(tc.method, path, body)
 			req.Header.Set("Sec-Fetch-Site", tc.site)
 			if tc.ctype != "" {
 				req.Header.Set("Content-Type", tc.ctype)
@@ -250,6 +263,82 @@ func TestGuard(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestGuardEmptyContentTypeHeaderIsRefused(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, Prefix+"/entries", nil)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.Header["Content-Type"] = []string{""}
+	rec := httptest.NewRecorder()
+	newAPI(t).ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("status = %d, want 415 (%s)", rec.Code, rec.Body.String())
+	}
+}
+
+// TestGuardOverARealServer runs requests through net/http's server, which is
+// what sets a request's Body and ContentLength; httptest.NewRequest does not.
+func TestGuardOverARealServer(t *testing.T) {
+	h := newAPI(t)
+	var e entryJSON
+	if code := call(t, h, "POST", Prefix+"/entries", `{"type":"landing","title":"Spring"}`, &e); code != http.StatusCreated {
+		t.Fatalf("create = %d", code)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	post := func(path string, body io.Reader) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, srv.URL+path, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		res, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { res.Body.Close() })
+		return res
+	}
+
+	// A reader of unknown length goes out chunked, with no Content-Type.
+	chunked := struct{ io.Reader }{strings.NewReader(`{"type":"landing","title":"x"}`)}
+	if res := post(Prefix+"/entries", chunked); res.StatusCode != http.StatusUnsupportedMediaType {
+		t.Errorf("chunked untyped POST = %d, want 415", res.StatusCode)
+	}
+
+	// A bodiless, untyped publish passes the guard and publishes.
+	res := post(Prefix+"/entries/"+e.ID+"/publish", nil)
+	var p entryJSON
+	if err := json.NewDecoder(res.Body).Decode(&p); err != nil || res.StatusCode != http.StatusOK || p.Status != string(content.StatusPublished) {
+		t.Fatalf("bodiless publish = %d %+v (%v)", res.StatusCode, p, err)
+	}
+}
+
+func TestSchemaCapabilities(t *testing.T) {
+	reg := content.NewRegistry()
+	plain := entrysvc.NewService(&memEntries{byID: map[string]content.Entry{}, terms: map[string][]string{}}, reg, sdk.IDGenerator{}, nil)
+	themed := web.NewWebHandler()
+	f := newFakes()
+	Mount(themed, Deps{Registry: reg, Entries: plain, Terms: f, Menus: f, Media: f, Inquiries: f, Preview: true}, nil)
+	for _, tc := range []struct {
+		name string
+		h    http.Handler
+		want string
+	}{
+		{"working copy, no theme", newAPI(t), `{"working_copy":true,"preview":false}`},
+		{"theme, no working copy", themed, `{"working_copy":false,"preview":true}`},
+	} {
+		var out struct {
+			Capabilities json.RawMessage `json:"capabilities"`
+		}
+		if code := call(t, tc.h, "GET", Prefix+"/schema", "", &out); code != http.StatusOK {
+			t.Fatalf("%s: status = %d", tc.name, code)
+		}
+		if string(out.Capabilities) != tc.want {
+			t.Errorf("%s: capabilities = %s, want %s", tc.name, out.Capabilities, tc.want)
+		}
 	}
 }
 
@@ -429,19 +518,33 @@ func TestEncodeValueKeepsUnparseableAsString(t *testing.T) {
 	}
 }
 
-func TestValidationMessagesNameTheProblem(t *testing.T) {
+func TestValidationErrorsNameTheField(t *testing.T) {
 	h := newAPI(t)
-	for body, want := range map[string]string{
-		`{"type":"landing","title":"x","fields":{"bogus":"1"}}`:                          `field "bogus" is not a field of "landing"`,
-		`{"type":"landing","title":"x","fields":{"count":"42"}}`:                         `field "count" must be a JSON number`,
-		`{"type":"landing","title":"x","fields":{"layout":[{"id":"b1","type":"hero"}]}}`: `heading`,
+	for _, tc := range []struct {
+		body, field, code, message string
+	}{
+		{`{"type":"landing","title":"x","fields":{"bogus":"1"}}`, "fields.bogus", sdk.CodeUnknownField, `is not a field of content type "landing"`},
+		{`{"type":"landing","title":"x","fields":{"count":"42"}}`, "fields.count", sdk.CodeInvalidType, "must be a JSON number"},
+		{`{"type":"landing","title":"x","fields":{"layout":[{"id":"b1","type":"hero"}]}}`, "fields.layout.b1.heading", sdk.CodeRequired, "is required"},
+		{`{"type":"landing","title":""}`, "title", sdk.CodeRequired, "is required"},
 	} {
 		var out struct {
 			Message string `json:"message"`
+			Code    string `json:"code"`
+			Fields  []struct {
+				Field   string `json:"field"`
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"fields"`
 		}
-		call(t, h, "POST", Prefix+"/entries", body, &out)
-		if !strings.Contains(out.Message, want) || strings.HasSuffix(out.Message, "invalid input") {
-			t.Errorf("message = %q, want it to contain %q without the sentinel suffix", out.Message, want)
+		if code := call(t, h, "POST", Prefix+"/entries", tc.body, &out); code != http.StatusBadRequest {
+			t.Fatalf("%s: status = %d, want 400", tc.body, code)
+		}
+		if out.Code != "validation_failed" || len(out.Fields) != 1 {
+			t.Fatalf("%s: body = %+v, want code validation_failed and one field", tc.body, out)
+		}
+		if f := out.Fields[0]; f.Field != tc.field || f.Code != tc.code || f.Message != tc.message {
+			t.Errorf("%s: fields[0] = %+v, want {%s %s %q}", tc.body, f, tc.field, tc.code, tc.message)
 		}
 	}
 }

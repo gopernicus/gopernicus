@@ -3,6 +3,7 @@ package content
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -19,8 +20,10 @@ import (
 // (scalars, rich-text documents, links, lists and block trees, recursively),
 // the nesting depth and the per-value size limit. Relation existence is NOT
 // checked here — that needs the store; ValidateEntryFields returns the
-// references for the service to verify. Unknown keys and invalid values wrap
-// sdk.ErrInvalidInput.
+// references for the service to verify. An unknown key or invalid value is an
+// *sdk.ValidationError (it unwraps to sdk.ErrInvalidInput) whose one violation
+// names the dotted, ID-based field path under FieldPath, e.g.
+// "fields.layout.<blockId>.title".
 func (r *Registry) ValidateFields(typeSlug string, in Fields) (Fields, error) {
 	out, _, err := r.ValidateEntryFields(typeSlug, in)
 	return out, err
@@ -28,15 +31,37 @@ func (r *Registry) ValidateFields(typeSlug string, in Fields) (Fields, error) {
 
 // ValidateEntryFields is ValidateFields that also returns every relation
 // reference found in the values, top-level and nested, for the service to
-// verify against the store.
+// verify against the store. A Ref's Path is the bare data path
+// ("layout.<blockId>.entry"); pass it through FieldPath to name it in a
+// refusal.
 func (r *Registry) ValidateEntryFields(typeSlug string, in Fields) (Fields, []Ref, error) {
+	out, refs, err := r.validateEntryFields(typeSlug, in)
+	var ve *sdk.ValidationError
+	if errors.As(err, &ve) && len(ve.Violations) > 0 {
+		v := ve.Violations[0]
+		return nil, nil, sdk.Refuse(FieldPath(v.Field), v.Code, v.Message)
+	}
+	return out, refs, err
+}
+
+// FieldPath names a custom field's data path (a key, or a dotted, ID-based
+// path inside it) as a refusal's field: custom fields sit under "fields", as
+// in an entry write's body, so they never collide with spine fields such as
+// "title".
+func FieldPath(path string) string {
+	return "fields." + path
+}
+
+// validateEntryFields is ValidateEntryFields with bare data paths in its
+// refusals.
+func (r *Registry) validateEntryFields(typeSlug string, in Fields) (Fields, []Ref, error) {
 	ct, ok := r.types[typeSlug]
 	if !ok {
 		return nil, nil, fmt.Errorf("content type %q not registered: %w", typeSlug, sdk.ErrNotFound)
 	}
 	for key := range in {
 		if _, declared := ct.Field(key); !declared {
-			return nil, nil, fmt.Errorf("content type %q has no field %q: %w", typeSlug, key, sdk.ErrInvalidInput)
+			return nil, nil, sdk.Refuse(key, sdk.CodeUnknownField, fmt.Sprintf("is not a field of content type %q", typeSlug))
 		}
 	}
 	v := &validator{r: r, ids: map[string]bool{}}
@@ -44,7 +69,7 @@ func (r *Registry) ValidateEntryFields(typeSlug string, in Fields) (Fields, []Re
 	for _, def := range ct.Fields {
 		raw := strings.TrimSpace(in[def.Key].Raw)
 		if len(raw) > MaxFieldValueBytes {
-			return nil, nil, fmt.Errorf("field %q is larger than %d bytes: %w", def.Key, MaxFieldValueBytes, sdk.ErrInvalidInput)
+			return nil, nil, sdk.Refuse(def.Key, sdk.CodeInvalidFormat, fmt.Sprintf("is larger than %d bytes", MaxFieldValueBytes))
 		}
 		norm := ""
 		if raw != "" {
@@ -55,7 +80,7 @@ func (r *Registry) ValidateEntryFields(typeSlug string, in Fields) (Fields, []Re
 		}
 		if norm == "" {
 			if def.Required {
-				return nil, nil, fmt.Errorf("field %q is required: %w", def.Key, sdk.ErrInvalidInput)
+				return nil, nil, sdk.Refuse(def.Key, sdk.CodeRequired, "is required")
 			}
 			continue
 		}
@@ -79,18 +104,18 @@ func (v *validator) top(def FieldDef, raw string) (string, error) {
 	switch def.Kind {
 	case KindNumber:
 		if _, err := strconv.ParseFloat(raw, 64); err != nil {
-			return "", fmt.Errorf("field %q must be a number: %w", def.Key, sdk.ErrInvalidInput)
+			return "", sdk.Refuse(def.Key, sdk.CodeInvalidFormat, "must be a number")
 		}
 		return raw, nil
 	case KindBool:
 		if raw != "true" && raw != "false" {
-			return "", fmt.Errorf("field %q must be true or false: %w", def.Key, sdk.ErrInvalidInput)
+			return "", sdk.Refuse(def.Key, sdk.CodeInvalidFormat, "must be true or false")
 		}
 		return raw, nil
 	case KindDate:
 		t, err := time.Parse(time.RFC3339, raw)
 		if err != nil {
-			return "", fmt.Errorf("field %q must be an RFC3339 date: %w", def.Key, sdk.ErrInvalidInput)
+			return "", sdk.Refuse(def.Key, sdk.CodeInvalidFormat, "must be an RFC3339 date")
 		}
 		return t.UTC().Format(time.RFC3339), nil
 	case KindText, KindImage:
@@ -100,18 +125,18 @@ func (v *validator) top(def FieldDef, raw string) (string, error) {
 		return raw, nil
 	case KindSelect:
 		if !hasOption(def, raw) {
-			return "", fmt.Errorf("field %q must be one of %s: %w", def.Key, optionValues(def), sdk.ErrInvalidInput)
+			return "", sdk.Refuse(def.Key, sdk.CodeInvalidFormat, "must be one of "+optionValues(def))
 		}
 		return raw, nil
 	case KindRichText:
 		norm, err := richtext.NormalizeString(raw)
 		if err != nil {
-			return "", fmt.Errorf("field %q: %w", def.Key, err)
+			return "", richtext.RefuseAt(def.Key, err)
 		}
 		return norm, nil
 	}
 	if !json.Valid([]byte(raw)) {
-		return "", fmt.Errorf("field %q must be JSON: %w", def.Key, sdk.ErrInvalidInput)
+		return "", sdk.Refuse(def.Key, sdk.CodeInvalidFormat, "must be JSON")
 	}
 	out, err := v.value(def, json.RawMessage(raw), def.Key, 1)
 	if err != nil {
@@ -131,7 +156,7 @@ func (v *validator) value(def FieldDef, data json.RawMessage, path string, depth
 	case KindText, KindImage, KindRelation, KindSelect, KindDate:
 		var s string
 		if err := json.Unmarshal(data, &s); err != nil {
-			return nil, fmt.Errorf("%s must be a string: %w", path, sdk.ErrInvalidInput)
+			return nil, sdk.Refuse(path, sdk.CodeInvalidType, "must be a string")
 		}
 		s = strings.TrimSpace(s)
 		if s == "" {
@@ -140,12 +165,12 @@ func (v *validator) value(def FieldDef, data json.RawMessage, path string, depth
 		switch def.Kind {
 		case KindSelect:
 			if !hasOption(def, s) {
-				return nil, fmt.Errorf("%s must be one of %s: %w", path, optionValues(def), sdk.ErrInvalidInput)
+				return nil, sdk.Refuse(path, sdk.CodeInvalidFormat, "must be one of "+optionValues(def))
 			}
 		case KindDate:
 			t, err := time.Parse(time.RFC3339, s)
 			if err != nil {
-				return nil, fmt.Errorf("%s must be an RFC3339 date: %w", path, sdk.ErrInvalidInput)
+				return nil, sdk.Refuse(path, sdk.CodeInvalidFormat, "must be an RFC3339 date")
 			}
 			s = t.UTC().Format(time.RFC3339)
 		case KindRelation:
@@ -157,22 +182,22 @@ func (v *validator) value(def FieldDef, data json.RawMessage, path string, depth
 		dec.UseNumber()
 		var n json.Number
 		if err := dec.Decode(&n); err != nil {
-			return nil, fmt.Errorf("%s must be a number: %w", path, sdk.ErrInvalidInput)
+			return nil, sdk.Refuse(path, sdk.CodeInvalidType, "must be a number")
 		}
 		if _, err := n.Float64(); err != nil {
-			return nil, fmt.Errorf("%s must be a number: %w", path, sdk.ErrInvalidInput)
+			return nil, sdk.Refuse(path, sdk.CodeInvalidType, "must be a number")
 		}
 		return json.RawMessage(n.String()), nil
 	case KindBool:
 		var b bool
 		if err := json.Unmarshal(data, &b); err != nil {
-			return nil, fmt.Errorf("%s must be true or false: %w", path, sdk.ErrInvalidInput)
+			return nil, sdk.Refuse(path, sdk.CodeInvalidType, "must be true or false")
 		}
 		return json.Marshal(b)
 	case KindRichText:
 		d, err := richtext.ParseJSON(data)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
+			return nil, richtext.RefuseAt(path, err)
 		}
 		if c := richtext.Canonical(d); c != "" {
 			return json.RawMessage(c), nil
@@ -187,14 +212,14 @@ func (v *validator) value(def FieldDef, data json.RawMessage, path string, depth
 	}
 	kd, ok := v.r.kinds[def.Kind]
 	if !ok {
-		return nil, fmt.Errorf("%s has unknown kind %q: %w", path, def.Kind, sdk.ErrInvalidInput)
+		return nil, sdk.Refuse(path, sdk.CodeInvalidFormat, fmt.Sprintf("has unknown kind %q", def.Kind))
 	}
 	out, err := kd.Validate(def, data)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, refuseAt(path, err, fmt.Sprintf("is not a valid %s value", def.Kind))
 	}
 	if !json.Valid(out) {
-		return nil, fmt.Errorf("%s: kind %q returned invalid JSON: %w", path, def.Kind, sdk.ErrInvalidInput)
+		return nil, sdk.Refuse(path, sdk.CodeInvalidFormat, fmt.Sprintf("kind %q returned invalid JSON", def.Kind))
 	}
 	return out, nil
 }
@@ -202,7 +227,7 @@ func (v *validator) value(def FieldDef, data json.RawMessage, path string, depth
 func (v *validator) link(data json.RawMessage, path string) (json.RawMessage, error) {
 	var l Link
 	if err := strictUnmarshal(data, &l); err != nil {
-		return nil, fmt.Errorf("%s must be a link object (href, entryID, label, newTab): %w", path, sdk.ErrInvalidInput)
+		return nil, sdk.Refuse(path, sdk.CodeInvalidType, "must be a link object (href, entryID, label, newTab)")
 	}
 	l.Href = strings.TrimSpace(l.Href)
 	l.EntryID = strings.TrimSpace(l.EntryID)
@@ -211,18 +236,18 @@ func (v *validator) link(data json.RawMessage, path string) (json.RawMessage, er
 		return nil, nil
 	}
 	if l.Href != "" && !richtext.SafeHref(l.Href) {
-		return nil, fmt.Errorf("%s href %q is not an allowed URL: %w", path, l.Href, sdk.ErrInvalidInput)
+		return nil, sdk.Refuse(path, sdk.CodeInvalidFormat, "is not an allowed URL")
 	}
 	return json.Marshal(l)
 }
 
 func (v *validator) list(def FieldDef, data json.RawMessage, path string, depth int) (json.RawMessage, error) {
 	if depth > MaxNestingDepth {
-		return nil, fmt.Errorf("%s nests deeper than %d levels: %w", path, MaxNestingDepth, sdk.ErrInvalidInput)
+		return nil, sdk.Refuse(path, sdk.CodeInvalidFormat, fmt.Sprintf("nests deeper than %d levels", MaxNestingDepth))
 	}
 	var items []ListItem
 	if err := strictUnmarshal(data, &items); err != nil {
-		return nil, fmt.Errorf("%s must be a list of {id, data} items: %w", path, sdk.ErrInvalidInput)
+		return nil, sdk.Refuse(path, sdk.CodeInvalidType, "must be a list of {id, data} items")
 	}
 	if len(items) == 0 {
 		return nil, nil
@@ -243,11 +268,11 @@ func (v *validator) list(def FieldDef, data json.RawMessage, path string, depth 
 
 func (v *validator) blocks(def FieldDef, data json.RawMessage, path string, depth int) (json.RawMessage, error) {
 	if depth > MaxNestingDepth {
-		return nil, fmt.Errorf("%s nests deeper than %d levels: %w", path, MaxNestingDepth, sdk.ErrInvalidInput)
+		return nil, sdk.Refuse(path, sdk.CodeInvalidFormat, fmt.Sprintf("nests deeper than %d levels", MaxNestingDepth))
 	}
 	var blocks []Block
 	if err := strictUnmarshal(data, &blocks); err != nil {
-		return nil, fmt.Errorf("%s must be a list of {id, type, data} blocks: %w", path, sdk.ErrInvalidInput)
+		return nil, sdk.Refuse(path, sdk.CodeInvalidType, "must be a list of {id, type, data} blocks")
 	}
 	if len(blocks) == 0 {
 		return nil, nil
@@ -259,10 +284,10 @@ func (v *validator) blocks(def FieldDef, data json.RawMessage, path string, dept
 		}
 		bd, ok := v.r.blocks[b.Type]
 		if !ok {
-			return nil, fmt.Errorf("%s block %q has unregistered type %q: %w", path, b.ID, b.Type, sdk.ErrInvalidInput)
+			return nil, sdk.Refuse(path+"."+b.ID, sdk.CodeInvalidFormat, fmt.Sprintf("has unregistered block type %q", b.Type))
 		}
 		if len(def.Blocks) > 0 && !slices.Contains(def.Blocks, b.Type) {
-			return nil, fmt.Errorf("%s does not allow block type %q: %w", path, b.Type, sdk.ErrInvalidInput)
+			return nil, sdk.Refuse(path+"."+b.ID, sdk.CodeInvalidFormat, fmt.Sprintf("block type %q is not allowed here", b.Type))
 		}
 		clean, err := v.data(bd.Fields, b.Data, path+"."+b.ID, depth+1)
 		if err != nil {
@@ -277,7 +302,7 @@ func (v *validator) blocks(def FieldDef, data json.RawMessage, path string, dept
 func (v *validator) data(defs []FieldDef, in Data, path string, depth int) (Data, error) {
 	for key := range in {
 		if _, ok := fieldByKey(defs, key); !ok {
-			return nil, fmt.Errorf("%s has no field %q: %w", path, key, sdk.ErrInvalidInput)
+			return nil, sdk.Refuse(path+"."+key, sdk.CodeUnknownField, "is not a field of this block or item")
 		}
 	}
 	out := make(Data, len(defs))
@@ -288,7 +313,7 @@ func (v *validator) data(defs []FieldDef, in Data, path string, depth int) (Data
 		}
 		if val == nil {
 			if def.Required {
-				return nil, fmt.Errorf("%s.%s is required: %w", path, def.Key, sdk.ErrInvalidInput)
+				return nil, sdk.Refuse(path+"."+def.Key, sdk.CodeRequired, "is required")
 			}
 			continue
 		}
@@ -303,18 +328,37 @@ func (v *validator) data(defs []FieldDef, in Data, path string, depth int) (Data
 // claimID checks an item/block ID's shape and that it is unique in the tree.
 func (v *validator) claimID(id, path string) error {
 	if id == "" || len(id) > maxItemIDLen {
-		return fmt.Errorf("%s has an item with a missing or over-long id: %w", path, sdk.ErrInvalidInput)
+		return sdk.Refuse(path, sdk.CodeInvalidFormat, "has an item with a missing or over-long id")
 	}
 	for _, c := range id {
 		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
-			return fmt.Errorf("%s item id %q may hold only letters, digits, - and _: %w", path, id, sdk.ErrInvalidInput)
+			return sdk.Refuse(path, sdk.CodeInvalidFormat, fmt.Sprintf("item id %q may hold only letters, digits, - and _", id))
 		}
 	}
 	if v.ids[id] {
-		return fmt.Errorf("%s repeats item id %q: %w", path, id, sdk.ErrInvalidInput)
+		return sdk.Refuse(path, sdk.CodeInvalidFormat, fmt.Sprintf("repeats item id %q", id))
 	}
 	v.ids[id] = true
 	return nil
+}
+
+// refuseAt re-homes a nested validator's refusal (rich text, a plugin kind) at
+// path. A ValidationError keeps its code and message. A plain error wrapping
+// sdk.ErrInvalidInput gets msg: its text is never copied into a violation
+// (guard G23). Any other error is not a refusal and passes through.
+func refuseAt(path string, err error, msg string) error {
+	var ve *sdk.ValidationError
+	if errors.As(err, &ve) && len(ve.Violations) > 0 {
+		v := ve.Violations[0]
+		if v.Field != "" {
+			path += "." + v.Field
+		}
+		return sdk.Refuse(path, v.Code, v.Message)
+	}
+	if errors.Is(err, sdk.ErrInvalidInput) {
+		return sdk.Refuse(path, sdk.CodeInvalidFormat, msg)
+	}
+	return fmt.Errorf("%s: %w", path, err)
 }
 
 func isNull(data json.RawMessage) bool {

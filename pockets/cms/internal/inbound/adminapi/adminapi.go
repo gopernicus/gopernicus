@@ -7,9 +7,16 @@
 // (net/http.CrossOriginProtection: Sec-Fetch-Site, or Origin against Host) and,
 // on unsafe methods, by a body rule: application/json, or multipart/form-data
 // on the one upload route. A cross-site form can neither reach a handler nor
-// smuggle a body. Then the host's AdminMiddleware runs, then (when the page
-// cache can delete by prefix) the purge that drops cached public pages after
-// every successful write, then the handler.
+// smuggle a body. A request with no body AND no Content-Type header (a plain
+// fetch DELETE or publish POST) passes the body rule: there is no body to
+// smuggle, and an HTML form always sends a Content-Type, so form-born requests
+// stay refused even when empty. Such a bodiless, untyped unsafe request relies
+// on cross-origin protection alone: the content-type rule no longer backs it.
+// The gap is negligible, since only legacy browsers omit both Sec-Fetch-Site
+// and Origin, and the admin gate still applies. Then the host's
+// AdminMiddleware runs, then
+// (when the page cache can delete by prefix) the purge that drops cached public
+// pages after every successful write, then the handler.
 package adminapi
 
 import (
@@ -43,7 +50,7 @@ const (
 	// ContractVersion is the admin API contract the schema endpoint reports.
 	// Admin clients check it at startup: a major mismatch blocks, a minor
 	// drift warns.
-	ContractVersion = "0.1"
+	ContractVersion = "0.2"
 
 	// maxEntryBodyBytes bounds an entry write's JSON. The registry caps each
 	// field value at content.MaxFieldValueBytes; this leaves room for several.
@@ -132,6 +139,9 @@ type Deps struct {
 	PageCache cacher.Storer
 	// Logger reports purge failures; nil discards them.
 	Logger *slog.Logger
+	// Preview reports that the host mounts the preview route (it needs a
+	// Theme); GET schema tells the admin through capabilities.preview.
+	Preview bool
 }
 
 // Mount registers the admin API on r. adminMW is the host's admin gate; the
@@ -147,6 +157,7 @@ func Mount(r pockets.RouteRegistrar, d Deps, adminMW []web.Middleware) {
 	h := &handlers{
 		registry: d.Registry, entries: d.Entries, terms: d.Terms, menus: d.Menus,
 		media: d.Media, inquiries: d.Inquiries, maxUploadBytes: d.MaxUploadBytes,
+		preview: d.Preview,
 	}
 	inner := slices.Clone(adminMW)
 	if p := newPurger(d.PageCache, d.Logger); p != nil {
@@ -215,10 +226,12 @@ type handlers struct {
 	media          mediaService
 	inquiries      inquiryService
 	maxUploadBytes int64
+	preview        bool
 }
 
 // guard refuses cross-origin browser requests and, on unsafe methods, any
-// body whose media type is not want. Both answer JSON errors.
+// request whose media type is not want, unless it is bodiless with no
+// Content-Type at all. Both answer JSON errors.
 func guard(want string) web.Middleware {
 	cop := http.NewCrossOriginProtection()
 	cop.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -226,7 +239,7 @@ func guard(want string) web.Middleware {
 	}))
 	return func(next http.Handler) http.Handler {
 		return cop.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !safeMethod(r.Method) && mediaType(r.Header.Get("Content-Type")) != want {
+			if !safeMethod(r.Method) && !bodilessUntyped(r) && mediaType(r.Header.Get("Content-Type")) != want {
 				web.RespondJSONError(w, web.NewError(http.StatusUnsupportedMediaType, "request content type must be "+want))
 				return
 			}
@@ -278,6 +291,14 @@ func safeMethod(m string) bool {
 	return m == http.MethodGet || m == http.MethodHead || m == http.MethodOptions
 }
 
+// bodilessUntyped reports a request that carries no body and no Content-Type
+// header. The server sets Body to http.NoBody only for a known zero length, so
+// a chunked or unknown-length body never qualifies.
+func bodilessUntyped(r *http.Request) bool {
+	_, typed := r.Header["Content-Type"]
+	return !typed && r.ContentLength == 0 && len(r.TransferEncoding) == 0 && (r.Body == nil || r.Body == http.NoBody)
+}
+
 // mediaType returns a Content-Type header's media type, or "" when it does
 // not parse.
 func mediaType(contentType string) string {
@@ -288,11 +309,17 @@ func mediaType(contentType string) string {
 	return mt
 }
 
-// respondError writes err as JSON. An invalid-input error keeps its message
-// (minus the sentinel's suffix), so the editor can say which field is wrong:
-// the text names schema keys and rules the gated admin already sees in GET
-// schema. Every other error gets the sdk's generic mapping.
+// respondError writes err as JSON. A field refusal (*sdk.ValidationError)
+// answers the sdk's 400 body with fields[{field, code, message}], so the editor
+// can mark the field. Any other invalid-input error keeps its message (minus
+// the sentinel's suffix): the text names schema keys and rules the gated admin
+// already sees in GET schema. Every other error gets the sdk's generic mapping.
 func respondError(w http.ResponseWriter, err error) {
+	var ve *sdk.ValidationError
+	if errors.As(err, &ve) && len(ve.Violations) > 0 {
+		web.RespondJSONDomainError(w, err)
+		return
+	}
 	if errors.Is(err, sdk.ErrInvalidInput) {
 		msg := strings.TrimSuffix(err.Error(), ": "+sdk.ErrInvalidInput.Error())
 		web.RespondJSONDomainError(w, web.NewSafeDomainError(web.ErrBadRequest(msg), err))

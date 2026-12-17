@@ -3,6 +3,7 @@ package entrysvc
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -189,6 +190,59 @@ func TestService_Create_RelationResolves(t *testing.T) {
 		Fields: content.Fields{"rating": {Raw: "1"}, "related": {Raw: target.ID}},
 	}); err != nil {
 		t.Fatalf("create source with relation: %v", err)
+	}
+}
+
+func TestService_RefusalsNameTheField(t *testing.T) {
+	svc := NewService(newFakeRepo(), testRegistry(t), sdk.IDGenerator{}, fixedClock())
+	rating := content.Fields{"rating": {Raw: "1"}}
+	for _, tc := range []struct {
+		name        string
+		in          Input
+		field, code string
+	}{
+		{"title", Input{Fields: rating}, "title", sdk.CodeRequired},
+		{"slug", Input{Title: "x", Slug: "!!!", Fields: rating}, "slug", sdk.CodeInvalidFormat},
+		{"template", Input{Title: "x", Template: "ghost", Fields: rating}, "template", sdk.CodeInvalidFormat},
+		{"top-level field", Input{Title: "x", Fields: content.Fields{"rating": {Raw: "abc"}}}, "fields.rating", sdk.CodeInvalidFormat},
+		{"relation ref", Input{Title: "x", Fields: content.Fields{"rating": {Raw: "1"}, "related": {Raw: "no-such-entry"}}}, "fields.related", sdk.CodeUnknownReference},
+		{"body size", Input{Title: "x", Body: strings.Repeat("a", content.MaxFieldValueBytes+1), Fields: rating}, "body", sdk.CodeInvalidFormat},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := svc.Create(context.Background(), "article", tc.in)
+			var ve *sdk.ValidationError
+			if !errors.As(err, &ve) || len(ve.Violations) != 1 || !errors.Is(err, sdk.ErrInvalidInput) {
+				t.Fatalf("err = %v, want one *sdk.ValidationError violation", err)
+			}
+			if v := ve.Violations[0]; v.Field != tc.field || v.Code != tc.code {
+				t.Fatalf("violation = %+v, want field %q code %q", v, tc.field, tc.code)
+			}
+		})
+	}
+}
+
+func TestService_CustomFieldNamedTitleStaysUnderFields(t *testing.T) {
+	reg := content.NewRegistry()
+	if err := reg.Register(content.ContentType{
+		Slug: "book", Singular: "Book", Plural: "Books",
+		Fields: []content.FieldDef{{Key: "title", Kind: content.KindNumber, Required: true}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(newFakeRepo(), reg, sdk.IDGenerator{}, fixedClock())
+	for _, tc := range []struct {
+		name  string
+		in    Input
+		field string
+	}{
+		{"custom field", Input{Title: "x", Fields: content.Fields{"title": {Raw: "abc"}}}, "fields.title"},
+		{"spine title", Input{Fields: content.Fields{"title": {Raw: "1"}}}, "title"},
+	} {
+		_, err := svc.Create(context.Background(), "book", tc.in)
+		var ve *sdk.ValidationError
+		if !errors.As(err, &ve) || len(ve.Violations) != 1 || ve.Violations[0].Field != tc.field {
+			t.Errorf("%s: err = %v, want a refusal of %q", tc.name, err, tc.field)
+		}
 	}
 }
 

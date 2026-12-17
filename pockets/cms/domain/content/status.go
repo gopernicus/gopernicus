@@ -1,8 +1,6 @@
 package content
 
 import (
-	"fmt"
-
 	"github.com/gopernicus/gopernicus/sdk"
 )
 
@@ -23,13 +21,13 @@ func (s Status) Valid() bool {
 // persistence: a non-empty, sluggable title and a valid status.
 func validate(title string, status Status) error {
 	if title == "" {
-		return fmt.Errorf("title is required: %w", sdk.ErrInvalidInput)
+		return sdk.Refuse("title", sdk.CodeRequired, "is required")
 	}
 	if sdk.Slugify(title) == "" {
-		return fmt.Errorf("title must contain at least one alphanumeric character: %w", sdk.ErrInvalidInput)
+		return sdk.Refuse("title", sdk.CodeInvalidFormat, "must contain at least one letter or digit")
 	}
 	if !status.Valid() {
-		return fmt.Errorf("invalid status %q: %w", status, sdk.ErrInvalidInput)
+		return sdk.Refuse("status", sdk.CodeInvalidFormat, "must be draft or published")
 	}
 	return nil
 }

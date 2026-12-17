@@ -54,9 +54,18 @@ export interface Kind {
   plugin: boolean;
 }
 
+/** The optional server features the host wired. */
+export interface Capabilities {
+  /** Drafts, autosave and revisions (the entry draft routes are mounted). */
+  working_copy: boolean;
+  /** The theme-rendered preview route is mounted. */
+  preview: boolean;
+}
+
 /** GET schema: the registry the admin renders forms from. */
 export interface Schema {
   contract: string;
+  capabilities: Capabilities;
   types: ContentType[];
   blocks: BlockDef[];
   kinds: Kind[];

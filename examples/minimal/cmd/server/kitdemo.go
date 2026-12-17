@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"net/http"
 	"os"
 
 	"github.com/gopernicus/gopernicus/pockets"
@@ -63,8 +62,7 @@ func (d kitDemo) mount(m pockets.Mount, cfg cms.Config) error {
 	if err != nil {
 		return err
 	}
-	base := cfg.AdminPrefix()
-	m.Router.Handle(http.MethodGet, base+"/{path...}", http.StripPrefix(base, h).ServeHTTP)
+	cms.MountAdmin(m, cfg, h)
 	return nil
 }
 

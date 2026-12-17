@@ -34,7 +34,7 @@ func decodeFields(ct content.ContentType, in map[string]json.RawMessage) (conten
 	for key, raw := range in {
 		def, ok := fieldDef(ct, key)
 		if !ok {
-			return nil, fmt.Errorf("field %q is not a field of %q: %w", key, ct.Slug, sdk.ErrInvalidInput)
+			return nil, sdk.Refuse(content.FieldPath(key), sdk.CodeUnknownField, fmt.Sprintf("is not a field of content type %q", ct.Slug))
 		}
 		if isNull(raw) {
 			continue
@@ -57,13 +57,13 @@ func decodeValue(def content.FieldDef, raw json.RawMessage) (string, error) {
 	case content.KindNumber:
 		var n json.Number
 		if !isNumberToken(raw) || json.Unmarshal(raw, &n) != nil {
-			return "", fmt.Errorf("field %q must be a JSON number: %w", def.Key, sdk.ErrInvalidInput)
+			return "", sdk.Refuse(content.FieldPath(def.Key), sdk.CodeInvalidType, "must be a JSON number")
 		}
 		return n.String(), nil
 	case content.KindBool:
 		var b bool
 		if err := json.Unmarshal(raw, &b); err != nil {
-			return "", fmt.Errorf("field %q must be true or false: %w", def.Key, sdk.ErrInvalidInput)
+			return "", sdk.Refuse(content.FieldPath(def.Key), sdk.CodeInvalidType, "must be true or false")
 		}
 		if b {
 			return "true", nil
@@ -72,17 +72,17 @@ func decodeValue(def content.FieldDef, raw json.RawMessage) (string, error) {
 	case content.KindText, content.KindDate, content.KindImage, content.KindRelation, content.KindSelect:
 		var s string
 		if err := json.Unmarshal(raw, &s); err != nil {
-			return "", fmt.Errorf("field %q must be a JSON string: %w", def.Key, sdk.ErrInvalidInput)
+			return "", sdk.Refuse(content.FieldPath(def.Key), sdk.CodeInvalidType, "must be a JSON string")
 		}
 		return s, nil
 	case content.KindRichText:
 		if _, err := richtext.ParseJSON(raw); err != nil {
-			return "", fmt.Errorf("field %q: %w", def.Key, err)
+			return "", richtext.RefuseAt(content.FieldPath(def.Key), err)
 		}
-		return compact(raw)
+		return compact(def.Key, raw)
 	default:
 		// link, list, blocks and plugin kinds: the value's JSON.
-		return compact(raw)
+		return compact(def.Key, raw)
 	}
 }
 
@@ -143,11 +143,11 @@ func isNumberToken(raw []byte) bool {
 	return len(t) > 0 && (t[0] == '-' || (t[0] >= '0' && t[0] <= '9'))
 }
 
-// compact returns raw as compact JSON, refusing invalid JSON.
-func compact(raw json.RawMessage) (string, error) {
+// compact returns field key's raw value as compact JSON, refusing invalid JSON.
+func compact(key string, raw json.RawMessage) (string, error) {
 	var buf bytes.Buffer
 	if err := json.Compact(&buf, raw); err != nil {
-		return "", fmt.Errorf("field value is not valid JSON: %w", sdk.ErrInvalidInput)
+		return "", sdk.Refuse(content.FieldPath(key), sdk.CodeInvalidFormat, "is not valid JSON")
 	}
 	return buf.String(), nil
 }

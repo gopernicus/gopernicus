@@ -17,10 +17,19 @@ var coreKinds = []content.FieldKind{
 // schemaJSON is the GET schema response: everything an admin needs to build
 // its editors.
 type schemaJSON struct {
-	Contract string      `json:"contract"`
-	Types    []typeJSON  `json:"types"`
-	Blocks   []blockJSON `json:"blocks"`
-	Kinds    []kindJSON  `json:"kinds"`
+	Contract     string           `json:"contract"`
+	Capabilities capabilitiesJSON `json:"capabilities"`
+	Types        []typeJSON       `json:"types"`
+	Blocks       []blockJSON      `json:"blocks"`
+	Kinds        []kindJSON       `json:"kinds"`
+}
+
+// capabilitiesJSON reports the optional server features this host wired:
+// WorkingCopy (drafts, autosave, revisions) and Preview (the theme-rendered
+// preview route).
+type capabilitiesJSON struct {
+	WorkingCopy bool `json:"working_copy"`
+	Preview     bool `json:"preview"`
 }
 
 // typeJSON is one content type.
@@ -64,7 +73,12 @@ type kindJSON struct {
 
 // schema answers GET schema.
 func (h *handlers) schema(w http.ResponseWriter, _ *http.Request) {
-	out := schemaJSON{Contract: ContractVersion, Types: []typeJSON{}, Blocks: []blockJSON{}}
+	out := schemaJSON{
+		Contract:     ContractVersion,
+		Capabilities: capabilitiesJSON{WorkingCopy: h.entries.HasWorkingCopy(), Preview: h.preview},
+		Types:        []typeJSON{},
+		Blocks:       []blockJSON{},
+	}
 	for _, t := range h.registry.Types() {
 		out.Types = append(out.Types, typeJSON{
 			Slug:         t.Slug,

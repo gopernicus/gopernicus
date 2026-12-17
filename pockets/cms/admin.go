@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/gopernicus/gopernicus/pockets"
 	"github.com/gopernicus/gopernicus/sdk/pkg/web"
 )
 
@@ -55,12 +56,11 @@ type AdminHandlerOptions struct {
 // Content-Security-Policy, nosniff, and a same-origin referrer policy.
 //
 // Paths are relative to the mount. The host mounts it at cfg.AdminPrefix()
-// (the admin API is that path + "/api"), strips the prefix, and puts the
-// handler behind the same admin gate as the admin API, for example:
+// (the admin API is that path + "/api") with MountAdmin, behind the same admin
+// gate as the admin API (cfg.AdminMiddleware), for example:
 //
 //	h, err := cms.AdminHandler(dist, cms.AdminHandlerOptions{})
-//	base := cfg.AdminPrefix()
-//	r.Handle("GET", base+"/{path...}", http.StripPrefix(base, h).ServeHTTP, adminMW...)
+//	cms.MountAdmin(m, cfg, h)
 //
 // dist must hold index.html.
 func AdminHandler(dist fs.FS, opts AdminHandlerOptions) (http.Handler, error) {
@@ -82,6 +82,29 @@ func AdminHandler(dist fs.FS, opts AdminHandlerOptions) (http.Handler, error) {
 		h.Set("Referrer-Policy", "same-origin")
 		files.ServeHTTP(w, r)
 	}), nil
+}
+
+// MountAdmin mounts a built admin app h (see AdminHandler) on m's router at
+// cfg.AdminPrefix(): GET prefix+"/{path...}" serves h with the prefix
+// stripped, and the bare prefix answers 302 to prefix+"/" (query kept), so
+// "/admin" does not 404. cfg.AdminMiddleware wraps both routes. Like the
+// admin API, nothing mounts when cfg.AdminMiddleware is empty and
+// cfg.AdminUngatedAcknowledged is false (deny-by-absence); Register already
+// warns about that posture.
+func MountAdmin(m pockets.Mount, cfg Config, h http.Handler) {
+	if len(cfg.AdminMiddleware) == 0 && !cfg.AdminUngatedAcknowledged {
+		return
+	}
+	mw := cfg.AdminMiddleware
+	base := cfg.AdminPrefix()
+	m.Router.Handle(http.MethodGet, base, func(w http.ResponseWriter, r *http.Request) {
+		target := base + "/"
+		if r.URL.RawQuery != "" {
+			target += "?" + r.URL.RawQuery
+		}
+		http.Redirect(w, r, target, http.StatusFound)
+	}, mw...)
+	m.Router.Handle(http.MethodGet, base+"/{path...}", http.StripPrefix(base, h).ServeHTTP, mw...)
 }
 
 // buildAdminCSP renders adminCSP widened by extra.

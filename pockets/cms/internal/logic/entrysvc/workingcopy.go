@@ -87,10 +87,10 @@ func (s *Service) SaveDraft(ctx context.Context, id string, in Input, termIDs []
 	for key, v := range in.Fields {
 		def, declared := ct.Field(key)
 		if !declared {
-			return Draft{}, fmt.Errorf("content type %q has no field %q: %w", e.Type, key, sdk.ErrInvalidInput)
+			return Draft{}, sdk.Refuse(content.FieldPath(key), sdk.CodeUnknownField, fmt.Sprintf("is not a field of content type %q", e.Type))
 		}
 		if len(v.Raw) > content.MaxFieldValueBytes {
-			return Draft{}, fmt.Errorf("field %q is larger than %d bytes: %w", key, content.MaxFieldValueBytes, sdk.ErrInvalidInput)
+			return Draft{}, sdk.Refuse(content.FieldPath(key), sdk.CodeInvalidFormat, fmt.Sprintf("is larger than %d bytes", content.MaxFieldValueBytes))
 		}
 		snap.Fields[key] = snapshotValue{Kind: def.Kind, Raw: v.Raw}
 	}

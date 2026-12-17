@@ -1,7 +1,6 @@
 package content
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
@@ -108,7 +107,7 @@ func (e *Entry) ApplyEdit(title, excerpt, body, author string, status Status, te
 func (e *Entry) SetSlug(slug string) error {
 	s := sdk.Slugify(slug)
 	if s == "" {
-		return fmt.Errorf("slug must contain at least one alphanumeric character: %w", sdk.ErrInvalidInput)
+		return sdk.Refuse("slug", sdk.CodeInvalidFormat, "must contain at least one letter or digit")
 	}
 	e.Slug = s
 	return nil

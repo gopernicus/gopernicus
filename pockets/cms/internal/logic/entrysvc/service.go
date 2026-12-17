@@ -110,7 +110,7 @@ func (s *Service) Create(ctx context.Context, typeSlug string, in Input) (conten
 		e.Slug = ct.Slug
 	}
 	if !ct.SupportsTemplate(e.Template) {
-		return content.Entry{}, fmt.Errorf("content type %q does not support template %q: %w", typeSlug, e.Template, sdk.ErrInvalidInput)
+		return content.Entry{}, sdk.Refuse("template", sdk.CodeInvalidFormat, fmt.Sprintf("content type %q does not support template %q", typeSlug, e.Template))
 	}
 	if ct.Hierarchical {
 		e.SetHierarchy(in.ParentID, in.MenuOrder)
@@ -164,7 +164,7 @@ func (s *Service) edit(ctx context.Context, id string, in Input) (content.Entry,
 		e.Slug = ct.Slug
 	}
 	if !ct.SupportsTemplate(e.Template) {
-		return content.Entry{}, fmt.Errorf("content type %q does not support template %q: %w", e.Type, e.Template, sdk.ErrInvalidInput)
+		return content.Entry{}, sdk.Refuse("template", sdk.CodeInvalidFormat, fmt.Sprintf("content type %q does not support template %q", e.Type, e.Template))
 	}
 	if ct.Hierarchical {
 		e.SetHierarchy(in.ParentID, in.MenuOrder)
@@ -297,12 +297,12 @@ func (s *Service) validateFields(ctx context.Context, typeSlug string, in conten
 		target, err := s.entries.Get(ctx, ref.ID)
 		if err != nil {
 			if errors.Is(err, sdk.ErrNotFound) {
-				return nil, fmt.Errorf("relation field %q points to missing entry %q: %w", ref.Path, ref.ID, sdk.ErrInvalidInput)
+				return nil, sdk.Refuse(content.FieldPath(ref.Path), sdk.CodeUnknownReference, fmt.Sprintf("points to missing entry %q", ref.ID))
 			}
 			return nil, err
 		}
 		if target.Type != ref.RelTo {
-			return nil, fmt.Errorf("relation field %q must point to a %q, got %q: %w", ref.Path, ref.RelTo, target.Type, sdk.ErrInvalidInput)
+			return nil, sdk.Refuse(content.FieldPath(ref.Path), sdk.CodeInvalidFormat, fmt.Sprintf("must point to a %q, got %q", ref.RelTo, target.Type))
 		}
 	}
 	return out, nil
@@ -312,11 +312,11 @@ func (s *Service) validateFields(ctx context.Context, typeSlug string, in conten
 // text, within the per-value size limit.
 func normalizeBody(raw string) (string, error) {
 	if len(raw) > content.MaxFieldValueBytes {
-		return "", fmt.Errorf("body is larger than %d bytes: %w", content.MaxFieldValueBytes, sdk.ErrInvalidInput)
+		return "", sdk.Refuse("body", sdk.CodeInvalidFormat, fmt.Sprintf("is larger than %d bytes", content.MaxFieldValueBytes))
 	}
 	body, err := richtext.NormalizeString(raw)
 	if err != nil {
-		return "", fmt.Errorf("body: %w", err)
+		return "", richtext.RefuseAt("body", err)
 	}
 	return body, nil
 }

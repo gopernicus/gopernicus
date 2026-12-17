@@ -151,3 +151,21 @@ func TestSafeHref(t *testing.T) {
 		}
 	}
 }
+
+// TestRefuseAtKeepsTheReason pins that a refused document's reason survives
+// re-homing at the field that holds it, so the editor learns what is wrong.
+func TestRefuseAtKeepsTheReason(t *testing.T) {
+	_, err := NormalizeString(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"x","marks":[{"type":"link","attrs":{"href":"javascript:x"}}]}]}]}`)
+	err = RefuseAt("intro", err)
+	var ve *sdk.ValidationError
+	if !errors.As(err, &ve) || len(ve.Violations) != 1 {
+		t.Fatalf("err = %v, want one field refusal", err)
+	}
+	v := ve.Violations[0]
+	if v.Field != "intro" || v.Code != sdk.CodeInvalidFormat || !strings.Contains(v.Message, "not an allowed URL") || strings.Contains(v.Message, "javascript") {
+		t.Fatalf("violation = %+v, want intro / invalid_format / the URL reason without echoing the href", v)
+	}
+	if !errors.Is(err, sdk.ErrInvalidInput) {
+		t.Fatalf("err = %v, want it to unwrap to ErrInvalidInput", err)
+	}
+}

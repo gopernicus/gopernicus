@@ -122,6 +122,38 @@ func TestBlocks_Refusals(t *testing.T) {
 	}
 }
 
+func TestValidate_ViolationNamesThePath(t *testing.T) {
+	r := layoutRegistry(t)
+	cases := []struct {
+		name, typ, key, raw string
+		field, code         string
+	}{
+		{"unknown top-level key", "landing", "ghost", `"x"`, "fields.ghost", sdk.CodeUnknownField},
+		{"top-level field", "settings", "donate", `{"href":"javascript:x"}`, "fields.donate", sdk.CodeInvalidFormat},
+		{"block field", "landing", "layout", `[{"id":"a","type":"hero","data":{}}]`, "fields.layout.a.heading", sdk.CodeRequired},
+		{"list item", "landing", "layout", `[{"id":"a","type":"accordion","data":{"items":[{"id":"i","data":{}}]}}]`, "fields.layout.a.items.i.title", sdk.CodeRequired},
+		{"nested block", "landing", "layout", `[{"id":"a","type":"two-column","data":{"left":[{"id":"b","type":"accordion","data":{"items":[{"id":"i","data":{"title":5}}]}}]}}]`, "fields.layout.a.left.b.items.i.title", sdk.CodeInvalidType},
+		{"block not allowed", "landing", "layout", `[{"id":"a","type":"two-column","data":{"left":[{"id":"b","type":"hero","data":{"heading":"x"}}]}}]`, "fields.layout.a.left.b", sdk.CodeInvalidFormat},
+		{"rich text", "landing", "layout", `[{"id":"a","type":"richtext","data":{"body":"just text"}}]`, "fields.layout.a.body", sdk.CodeInvalidFormat},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := r.ValidateFields(tc.typ, Fields{tc.key: {Raw: tc.raw}})
+			var ve *sdk.ValidationError
+			if !errors.As(err, &ve) || len(ve.Violations) != 1 {
+				t.Fatalf("err = %v, want one *sdk.ValidationError violation", err)
+			}
+			v := ve.Violations[0]
+			if v.Field != tc.field || v.Code != tc.code {
+				t.Fatalf("violation = %+v, want field %q code %q", v, tc.field, tc.code)
+			}
+			if strings.Contains(v.Message, tc.field) || strings.HasSuffix(v.Message, sdk.ErrInvalidInput.Error()) {
+				t.Errorf("message %q repeats the path or the sentinel", v.Message)
+			}
+		})
+	}
+}
+
 func TestBlocks_DepthLimit(t *testing.T) {
 	r := layoutRegistry(t)
 	nest := func(levels int) string {
@@ -264,5 +296,30 @@ func TestRegistry_PluginKind(t *testing.T) {
 	}
 	if len(r.Kinds()) != 1 || len(r.Blocks()) != 1 {
 		t.Fatalf("Kinds/Blocks = %d/%d", len(r.Kinds()), len(r.Blocks()))
+	}
+}
+
+func TestRegistry_PluginKindRefusalIsRehomed(t *testing.T) {
+	r := NewRegistry()
+	if err := r.RegisterKind(FieldKindDef{Name: "map/pin", Validate: func(_ FieldDef, v json.RawMessage) (json.RawMessage, error) {
+		if string(v) == `"typed"` {
+			return nil, sdk.Refuse("lat", sdk.CodeInvalidFormat, "must be within ±90")
+		}
+		return nil, fmt.Errorf("bad pin %s: %w", v, sdk.ErrInvalidInput)
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Register(ContentType{Slug: "place", Singular: "Place", Plural: "Places", Fields: []FieldDef{{Key: "where", Kind: "map/pin"}}}); err != nil {
+		t.Fatal(err)
+	}
+	for raw, want := range map[string]sdk.Violation{
+		`"typed"`: {Field: "fields.where.lat", Code: sdk.CodeInvalidFormat, Message: "must be within ±90"},
+		`"plain"`: {Field: "fields.where", Code: sdk.CodeInvalidFormat, Message: `is not a valid map/pin value`},
+	} {
+		_, err := r.ValidateFields("place", Fields{"where": {Raw: raw}})
+		var ve *sdk.ValidationError
+		if !errors.As(err, &ve) || len(ve.Violations) != 1 || ve.Violations[0] != want {
+			t.Errorf("%s: err = %v, want %+v", raw, err, want)
+		}
 	}
 }
