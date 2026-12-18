@@ -99,4 +99,12 @@ func TestLive_SlugMigration(t *testing.T) {
 	if !errors.Is(err, sdk.ErrNotFound) || !strings.Contains(err.Error(), entriesSlugIndex) || !strings.Contains(err.Error(), slugMigration) {
 		t.Errorf("StatusCheck without the slug index = %v, want sdk.ErrNotFound naming %s and %s", err, entriesSlugIndex, slugMigration)
 	}
+
+	// An index of that name that is not unique fails too.
+	if _, err := db.Exec(ctx, "CREATE INDEX "+entriesSlugIndex+" ON "+schema.Table(entriesTable)+" (slug)"); err != nil {
+		t.Fatalf("create plain index: %v", err)
+	}
+	if err := StatusCheck(ctx, db, WithSchema(schema)); !errors.Is(err, sdk.ErrInvalidInput) || !strings.Contains(err.Error(), "not unique") {
+		t.Errorf("StatusCheck with a plain slug index = %v, want sdk.ErrInvalidInput (not unique)", err)
+	}
 }

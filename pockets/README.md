@@ -262,10 +262,13 @@ contract:
    of any type may take a reserved slug: the admin path's first segment,
    `media`, `tag`, `menu`, `api`, `contact`, `category`, the goth admin's
    segments (each type's `AdminBase()`, `terms`, `menus`, `menu-items`,
-   `inquiries`), every singleton type slug, and the host's own
+   `inquiries`, `new`), every singleton type slug, and the host's own
    `Config.ReservedSlugs` (`login`, `healthz`); a root type's entries also may
    not take a prefixed type's base. `cms.Register` refuses two types on one
-   public base, or a base in the reserved set, at boot. See
+   public base, or a base in the reserved set, at boot. A slug derived from a
+   title that is taken or reserved moves to the first free `-2` … `-50` suffix
+   (then a short random one); each probe costs one `GetBySlug` lookup, so a
+   create makes at most 50. See
    `pockets/cms/internal/inbound/cms/routes.go`'s `Mount` for the literal
    table.
 2. **`pockets.PrefixRegistrar`** (`pockets/routes.go`) wraps a

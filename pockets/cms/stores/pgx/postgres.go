@@ -132,7 +132,8 @@ func Repositories(db *pgxdb.DB, opts ...Option) cms.Repositories {
 // probe-less; call this once, pre-boot, with the same options.
 //
 // The slug index 0026 creates is required: without it two content types could
-// hold the same slug, so StatusCheck fails naming the index and the file.
+// hold the same slug, so StatusCheck fails naming the index and the file, and
+// fails too when an index of that name exists but is not unique.
 //
 // The retention index 0022 creates is admitted, not required: when it is
 // absent StatusCheck logs one WARN through slog's default logger
@@ -152,6 +153,13 @@ func StatusCheck(ctx context.Context, db *pgxdb.DB, opts ...Option) error {
 	if err := pgxdb.ProbeTable(ctx, db, slugIndex); err != nil {
 		return fmt.Errorf("cms store: %s index missing — apply %s (the %q migrations) before boot: %w",
 			slugIndex, entriesSlugIndexFile, migrationSource, err)
+	}
+	var unique bool
+	if err := db.QueryRow(ctx, `SELECT indisunique FROM pg_index WHERE indexrelid = to_regclass($1)`, slugIndex).Scan(&unique); err != nil {
+		return fmt.Errorf("cms store: probe %s: %w", slugIndex, pgxdb.MapError(err))
+	}
+	if !unique {
+		return fmt.Errorf("cms store: %s is not unique — recreate it from %s: %w", slugIndex, entriesSlugIndexFile, sdk.ErrInvalidInput)
 	}
 	index := cfg.schema.Table(inquiriesCreatedAtIndex)
 	switch err := pgxdb.ProbeTable(ctx, db, index); {

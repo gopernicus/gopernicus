@@ -50,8 +50,11 @@ const ACCENT_FOLD: Readonly<Record<string, string>> = {
 export function titleSlug(title: string): string {
   let out = "";
   let hyphen = false;
-  for (const ch of title.trim().toLowerCase()) {
-    const c = ACCENT_FOLD[ch] ?? ch;
+  for (const raw of title.trim()) {
+    // Go lowers rune by rune with the simple mapping; JS's full mapping can
+    // give several code points (İ → i + U+0307), so keep the first, as Go does.
+    const lower = [...raw.toLowerCase()][0] ?? raw;
+    const c = ACCENT_FOLD[lower] ?? lower;
     if ((c >= "a" && c <= "z") || (c >= "0" && c <= "9")) {
       out += c;
       hyphen = false;

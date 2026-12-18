@@ -47,9 +47,11 @@ var (
 	// pocketRouteSlugs are the first segments of the pocket's fixed public
 	// routes, plus "api" for the host convention.
 	pocketRouteSlugs = []string{"media", "tag", "menu", "api", "contact", "category"}
-	// gothRouteSlugs are the goth admin pages' fixed first segments, which
-	// share the router with the public site.
-	gothRouteSlugs = []string{"terms", "menus", "menu-items", "inquiries"}
+	// gothRouteSlugs are the goth admin pages' fixed segments, which share
+	// the router with the public site: their first segments, and "new", which
+	// GET /{adminBase}/new would shadow under a public base equal to an admin
+	// base. They drop when the goth admin retires (slice 7).
+	gothRouteSlugs = []string{"terms", "menus", "menu-items", "inquiries", "new"}
 )
 
 // Admin and mail posture errors returned by Register. A refused configuration

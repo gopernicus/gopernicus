@@ -183,6 +183,7 @@ func TestRegister_ReservedRootSlugs(t *testing.T) {
 		{"post", "showcase"},
 		{"page", "articles"},
 		{"showcase", "media"},
+		{"showcase", "new"},
 	} {
 		code, out := createEntry(t, h, `{"type":"`+tc.typ+`","title":"x","slug":"`+tc.slug+`"}`)
 		if code != http.StatusBadRequest || slugRefusalCode(out) != content.CodeSlugReserved {
@@ -199,6 +200,23 @@ func TestRegister_ReservedRootSlugs(t *testing.T) {
 	}
 	if code, out := createEntry(t, h, `{"type":"page","title":"x","slug":"contact-2"}`); code != http.StatusBadRequest || slugRefusalCode(out) != content.CodeSlugInUse {
 		t.Errorf("explicit taken slug = %d %v, want 400 slug %s", code, out, content.CodeSlugInUse)
+	}
+}
+
+// TestRegister_UnsluggableTitles: a title with no Latin letter or digit is
+// refused on the title field, in every type, and takes no slug.
+func TestRegister_UnsluggableTitles(t *testing.T) {
+	h := slugSite(t)
+	for _, typ := range []string{"post", "page"} {
+		code, out := createEntry(t, h, `{"type":"`+typ+`","title":"日本語","status":"published"}`)
+		fields, _ := out["fields"].([]any)
+		var first map[string]any
+		if len(fields) > 0 {
+			first, _ = fields[0].(map[string]any)
+		}
+		if code != http.StatusBadRequest || first["field"] != "title" {
+			t.Errorf("create %s 日本語 = %d %v, want 400 on title", typ, code, out)
+		}
 	}
 }
 

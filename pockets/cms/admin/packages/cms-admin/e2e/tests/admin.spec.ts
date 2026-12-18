@@ -219,6 +219,11 @@ test("create moves a taken slug to a free suffix and says so; a reserved slug is
   const title = `Taken ${unique(info)}`;
   const first = await apiPost<{ slug: string }>(page, "/entries", { type: "page", title });
   await open(page, "/content/article/new");
+  // A title with no Latin letter or digit can make no slug: refused on the title.
+  await page.getByLabel("Title").fill("日本語");
+  await page.getByRole("button", { name: "Create article" }).click();
+  await expect(page.getByText("Title must contain at least one letter or digit.")).toBeVisible();
+  await expect(page.getByLabel("Title")).toHaveAttribute("aria-invalid", "true");
   await page.getByLabel("Title").fill(title);
   await page.getByRole("button", { name: "Create article" }).click();
   await expect(page).toHaveURL(/\/studio\/content\/article\/[^/]+$/);

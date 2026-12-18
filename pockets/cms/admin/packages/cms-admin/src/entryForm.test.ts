@@ -125,10 +125,22 @@ test("adoptSaved takes the server's plain values unless the editor changed them 
   assert.equal(adoptSaved(sent, { ...sent, term_ids: [...sent.term_ids].reverse() }, sent).form, sent, "term order is not a difference");
 });
 
-test("titleSlug derives a slug as the server does", () => {
-  assert.equal(titleSlug("Spring Drive"), "spring-drive");
-  assert.equal(titleSlug("  Café Résumé!  "), "cafe-resume");
-  assert.equal(titleSlug("Straße -- 2027"), "strase-2027");
-  assert.equal(titleSlug("日本 Room 101"), "room-101");
-  assert.equal(titleSlug("!!!"), "");
+test("titleSlug matches sdk.Slugify on golden vectors", () => {
+  // Each pair's right side is sdk.Slugify's output, captured by running it.
+  const vectors: [string, string][] = [
+    ["Hello World", "hello-world"],
+    ["  Café Résumé!  ", "cafe-resume"],
+    ["Straße -- 2027", "strase-2027"],
+    ["日本 Room 101", "room-101"],
+    ["!!!", ""],
+    ["a---b___c", "a-b-c"],
+    ["Ünïcödé Ñandú Ça", "unicode-nandu-ca"],
+    ["İstanbul", "istanbul"],
+    ["ÀÉÎÕÜ ÿý", "aeiou-yy"],
+    ["Q3 2026: Plans & Goals", "q3-2026-plans-goals"],
+    ["-Leading and trailing-", "leading-and-trailing"],
+    ["Æsir Øre Œuvre", "sir-re-uvre"],
+    ["\u212A kelvin", "k-kelvin"],
+  ];
+  for (const [title, want] of vectors) assert.equal(titleSlug(title), want, title);
 });

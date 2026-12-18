@@ -24,7 +24,7 @@ option — SQLite has no schemas (a host switches dialect by one import + one
 | `NewEntryStore` / `NewTermStore` / `NewMenuStore` / `NewAssetStore` / `NewInquiryStore` `(db *pgxdb.DB, opts ...Option)` | one store at a time, same options |
 | `Option` | construction option, applied by `Repositories` and every constructor |
 | `WithSchema(s pgxdb.Schema) Option` | places every table this store touches in `s`; never panics |
-| `StatusCheck(ctx, db *pgxdb.DB, opts ...Option) error` | boot gate: every cms table and 0026's slug index exist under the configured schema; WARNs (never fails) when 0022's retention index is missing |
+| `StatusCheck(ctx, db *pgxdb.DB, opts ...Option) error` | boot gate: every cms table and 0026's unique slug index exist under the configured schema; WARNs (never fails) when 0022's retention index is missing |
 | `ExportMigrations(dst string) error` | copies the canonical `migrations/*.sql` into the host's dir |
 | `MigrationsFS` / `MigrationsDir` | the embedded canonical migration files |
 

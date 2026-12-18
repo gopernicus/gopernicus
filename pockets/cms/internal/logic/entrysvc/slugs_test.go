@@ -69,6 +69,28 @@ func TestSlugs_DerivedSlugMovesToAFreeSuffix(t *testing.T) {
 	}
 }
 
+func TestSlugs_UnsluggableTitle(t *testing.T) {
+	ctx := context.Background()
+	svc := slugService(t, newFakeRepo())
+	// The domain refuses a title with no Latin letter or digit on the title
+	// field, so Create never derives the empty slug.
+	for _, title := range []string{"日本語", "Привет", "🎉"} {
+		var ve *sdk.ValidationError
+		if _, err := svc.Create(ctx, "post", Input{Title: title}); !errors.As(err, &ve) || ve.Violations[0].Field != "title" {
+			t.Errorf("create %q: err=%v, want a title refusal", title, err)
+		}
+	}
+	// Should an empty slug reach insert anyway, it derives from the type
+	// slug through the same probe.
+	for _, tc := range []struct{ typ, want string }{{"post", "post"}, {"page", "page"}, {"post", "post-2"}} {
+		ct, _ := svc.registry.Type(tc.typ)
+		e, err := svc.insert(ctx, ct, content.Entry{ID: tc.want, Type: tc.typ}, false)
+		if err != nil || e.Slug != tc.want {
+			t.Errorf("insert %s with an empty slug: slug=%q err=%v, want %q", tc.typ, e.Slug, err, tc.want)
+		}
+	}
+}
+
 func TestSlugs_ExplicitSlugIsRefusedNeverSuffixed(t *testing.T) {
 	ctx := context.Background()
 	svc := slugService(t, newFakeRepo())
