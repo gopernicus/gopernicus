@@ -334,15 +334,18 @@ test("edits autosave can't save are guarded, and unknown paths are Not found", a
   await expect(page.getByTestId("editor-state")).toHaveText("Couldn't save — retrying");
 
   // Leaving through an in-app link tries the save once more, then asks
-  // because it failed; dismissing stays.
-  let asked = page.waitForEvent("dialog");
+  // because it failed; dismissing stays. The handler is set before the click:
+  // the confirm can open before the click returns, and an unanswered one
+  // stalls it.
+  const asked: string[] = [];
+  page.once("dialog", (d) => { asked.push(d.type()); void d.dismiss(); });
   await page.getByRole("navigation", { name: "Admin" }).getByRole("link", { name: "Articles" }).click();
-  await (await asked).dismiss();
+  await expect.poll(() => asked).toEqual(["confirm"]);
   await expect(page).toHaveURL(new RegExp(`/studio/content/page/${entry.id}$`));
   await expect(page.locator("#gp-entry-title")).toHaveValue("Changed");
-  asked = page.waitForEvent("dialog");
+  page.once("dialog", (d) => { asked.push(d.type()); void d.accept(); });
   await page.getByRole("navigation", { name: "Admin" }).getByRole("link", { name: "Articles" }).click();
-  await (await asked).accept();
+  await expect.poll(() => asked).toEqual(["confirm", "confirm"]);
   await expect(heading(page, "Articles")).toBeVisible();
   // The last save on the way out failed too, and the list says so.
   await expect(page.locator(".gp-admin__notice")).toHaveText("Your last changes to “Changed” weren't saved. Open it to review.");
