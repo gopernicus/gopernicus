@@ -3,6 +3,8 @@ package storetest
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -42,7 +44,7 @@ func testDraftsRoundTrip(t *testing.T, repos cms.Repositories) {
 		t.Fatalf("GetDraft before put = %v, want ErrNotFound", err)
 	}
 	first := content.Draft{EntryID: e.ID, Snapshot: exactText, UpdatedAt: suiteBase.Add(time.Minute)}
-	if _, err := repo.PutDraft(ctx, first); err != nil {
+	if _, err := repo.PutDraft(ctx, first, time.Time{}); err != nil {
 		t.Fatalf("PutDraft: %v", err)
 	}
 	got, err := repo.GetDraft(ctx, e.ID)
@@ -54,24 +56,198 @@ func testDraftsRoundTrip(t *testing.T, repos cms.Repositories) {
 	}
 
 	second := content.Draft{EntryID: e.ID, Snapshot: `{"title":"second"}`, UpdatedAt: suiteBase.Add(2 * time.Minute)}
-	if _, err := repo.PutDraft(ctx, second); err != nil {
+	if _, err := repo.PutDraft(ctx, second, first.UpdatedAt); err != nil {
 		t.Fatalf("PutDraft again: %v", err)
 	}
 	if got, _ := repo.GetDraft(ctx, e.ID); got.Snapshot != second.Snapshot || !got.UpdatedAt.Equal(second.UpdatedAt) {
 		t.Errorf("second PutDraft did not replace the draft: %+v", got)
 	}
 
-	if err := repo.DeleteDraft(ctx, e.ID); err != nil {
+	if err := repo.DeleteDraft(ctx, e.ID, second.UpdatedAt); err != nil {
 		t.Fatalf("DeleteDraft: %v", err)
 	}
 	if _, err := repo.GetDraft(ctx, e.ID); !errors.Is(err, sdk.ErrNotFound) {
 		t.Errorf("GetDraft after delete = %v, want ErrNotFound", err)
 	}
-	if err := repo.DeleteDraft(ctx, e.ID); !errors.Is(err, sdk.ErrNotFound) {
+	if err := repo.DeleteDraft(ctx, e.ID, time.Time{}); !errors.Is(err, sdk.ErrNotFound) {
 		t.Errorf("DeleteDraft(absent) = %v, want ErrNotFound", err)
 	}
-	if _, err := repo.PutDraft(ctx, content.Draft{EntryID: "no-such-entry", Snapshot: "{}", UpdatedAt: suiteBase}); err == nil {
-		t.Error("PutDraft for a missing entry succeeded; the entry must exist")
+	var stale *sdk.StaleError
+	if _, err := repo.PutDraft(ctx, content.Draft{EntryID: "no-such-entry", Snapshot: "{}", UpdatedAt: suiteBase}, time.Time{}); err == nil || errors.As(err, &stale) {
+		t.Errorf("PutDraft for a missing entry = %v; the entry must exist, and that is not a stale token", err)
+	}
+}
+
+// testDraftsConditional: PutDraft and DeleteDraft write only while the stored
+// draft carries the expected token (zero: no draft), compared at the store's
+// precision, and a lost write returns *sdk.StaleError with the stored token
+// and changes nothing.
+func testDraftsConditional(t *testing.T, repos cms.Repositories) {
+	requireWorkingCopy(t, repos)
+	ctx := context.Background()
+	repo := repos.Drafts
+	e := seedEntry(t, repos, "conditional")
+
+	wantStale := func(op string, err error, current time.Time) {
+		t.Helper()
+		var stale *sdk.StaleError
+		if !errors.As(err, &stale) {
+			t.Fatalf("%s = %v, want *sdk.StaleError", op, err)
+		}
+		if !stale.CurrentUpdatedAt.Equal(current) {
+			t.Errorf("%s: current token = %v, want %v", op, stale.CurrentUpdatedAt, current)
+		}
+		if !errors.Is(err, sdk.ErrConflict) {
+			t.Errorf("%s: StaleError does not unwrap to ErrConflict", op)
+		}
+	}
+	wantSnapshot := func(want string) {
+		t.Helper()
+		if got, err := repo.GetDraft(ctx, e.ID); err != nil || got.Snapshot != want {
+			t.Fatalf("GetDraft = %q (err %v), want %q", got.Snapshot, err, want)
+		}
+	}
+
+	// Expecting a draft that does not exist is stale (token zero).
+	_, err := repo.PutDraft(ctx, content.Draft{EntryID: e.ID, Snapshot: "x", UpdatedAt: suiteBase}, suiteBase)
+	wantStale("PutDraft(expecting a missing draft)", err, time.Time{})
+	wantStale("DeleteDraft(expecting a missing draft)", repo.DeleteDraft(ctx, e.ID, suiteBase), time.Time{})
+
+	// A microsecond token, the precision the entry service writes, round-trips.
+	t1 := suiteBase.Add(time.Minute + 123456*time.Microsecond)
+	got, err := repo.PutDraft(ctx, content.Draft{EntryID: e.ID, Snapshot: "one", UpdatedAt: t1}, time.Time{})
+	if err != nil {
+		t.Fatalf("PutDraft(zero): %v", err)
+	}
+	if got.Snapshot != "one" || !got.UpdatedAt.Equal(t1) {
+		t.Errorf("PutDraft returned %+v, want the stored draft at %v", got, t1)
+	}
+	stored, err := repo.GetDraft(ctx, e.ID)
+	if err != nil || !stored.UpdatedAt.Equal(t1) {
+		t.Fatalf("GetDraft token = %v (err %v), want %v", stored.UpdatedAt, err, t1)
+	}
+
+	// A second create, and a wrong token, lose and change nothing.
+	_, err = repo.PutDraft(ctx, content.Draft{EntryID: e.ID, Snapshot: "racer", UpdatedAt: t1.Add(time.Second)}, time.Time{})
+	wantStale("PutDraft(zero over a draft)", err, t1)
+	_, err = repo.PutDraft(ctx, content.Draft{EntryID: e.ID, Snapshot: "racer", UpdatedAt: t1.Add(time.Second)}, t1.Add(-time.Microsecond))
+	wantStale("PutDraft(wrong token)", err, t1)
+	wantSnapshot("one")
+
+	// The token GetDraft returned wins.
+	t2 := t1.Add(time.Microsecond)
+	if _, err := repo.PutDraft(ctx, content.Draft{EntryID: e.ID, Snapshot: "two", UpdatedAt: t2}, stored.UpdatedAt); err != nil {
+		t.Fatalf("PutDraft(current token): %v", err)
+	}
+	wantSnapshot("two")
+
+	// Delete keeps a draft whose token moved on.
+	wantStale("DeleteDraft(old token)", repo.DeleteDraft(ctx, e.ID, t1), t2)
+	wantStale("DeleteDraft(zero over a draft)", repo.DeleteDraft(ctx, e.ID, time.Time{}), t2)
+	wantSnapshot("two")
+	if err := repo.DeleteDraft(ctx, e.ID, t2); err != nil {
+		t.Fatalf("DeleteDraft(current token): %v", err)
+	}
+	if _, err := repo.GetDraft(ctx, e.ID); !errors.Is(err, sdk.ErrNotFound) {
+		t.Errorf("GetDraft after delete = %v, want ErrNotFound", err)
+	}
+	// Zero again creates: the token resets after a delete.
+	if _, err := repo.PutDraft(ctx, content.Draft{EntryID: e.ID, Snapshot: "three", UpdatedAt: t2.Add(time.Microsecond)}, time.Time{}); err != nil {
+		t.Fatalf("PutDraft(zero after delete): %v", err)
+	}
+	wantSnapshot("three")
+}
+
+// testDraftsStoredToken: a draft put with a nanosecond timestamp returns the
+// token as stored (at the store's precision), GetDraft returns the same one,
+// and a conditional write holding it wins. A store that returned the
+// unstored nanosecond time would hand out a token that never matches.
+func testDraftsStoredToken(t *testing.T, repos cms.Repositories) {
+	requireWorkingCopy(t, repos)
+	ctx := context.Background()
+	repo := repos.Drafts
+	e := seedEntry(t, repos, "nanos")
+
+	put, err := repo.PutDraft(ctx, content.Draft{EntryID: e.ID, Snapshot: "one", UpdatedAt: suiteBase.Add(123456789 * time.Nanosecond)}, time.Time{})
+	if err != nil {
+		t.Fatalf("PutDraft: %v", err)
+	}
+	got, err := repo.GetDraft(ctx, e.ID)
+	if err != nil {
+		t.Fatalf("GetDraft: %v", err)
+	}
+	if !put.UpdatedAt.Equal(got.UpdatedAt) {
+		t.Fatalf("PutDraft returned token %v, GetDraft %v: the returned token must be the stored one", put.UpdatedAt, got.UpdatedAt)
+	}
+	if _, err := repo.PutDraft(ctx, content.Draft{EntryID: e.ID, Snapshot: "two", UpdatedAt: suiteBase.Add(time.Second)}, put.UpdatedAt); err != nil {
+		t.Fatalf("PutDraft with the returned token: %v", err)
+	}
+	if got, _ := repo.GetDraft(ctx, e.ID); got.Snapshot != "two" {
+		t.Errorf("snapshot = %q, want two", got.Snapshot)
+	}
+}
+
+// draftRaceWriters is how many writers each concurrency case races.
+const draftRaceWriters = 8
+
+// testDraftsConcurrentWriters: writers racing on one token see exactly one
+// winner; every other gets *sdk.StaleError. Creates (zero token), updates and
+// deletes holding the same token each race.
+func testDraftsConcurrentWriters(t *testing.T, repos cms.Repositories) {
+	requireWorkingCopy(t, repos)
+	ctx := context.Background()
+	repo := repos.Drafts
+	e := seedEntry(t, repos, "raced")
+
+	race := func(op string, write func(i int) error) {
+		t.Helper()
+		errs := make([]error, draftRaceWriters)
+		var wg sync.WaitGroup
+		for i := range draftRaceWriters {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				errs[i] = write(i)
+			}()
+		}
+		wg.Wait()
+		won := 0
+		for i, err := range errs {
+			var stale *sdk.StaleError
+			switch {
+			case err == nil:
+				won++
+			case errors.As(err, &stale):
+			default:
+				t.Errorf("%s writer %d: %v, want nil or *sdk.StaleError", op, i, err)
+			}
+		}
+		if won != 1 {
+			t.Fatalf("%s: %d writers won, want exactly 1", op, won)
+		}
+	}
+	draft := func(i int) content.Draft {
+		return content.Draft{EntryID: e.ID, Snapshot: fmt.Sprintf("writer %d", i), UpdatedAt: suiteBase.Add(time.Duration(i+1) * time.Minute)}
+	}
+
+	race("create", func(i int) error { _, err := repo.PutDraft(ctx, draft(i), time.Time{}); return err })
+	current, err := repo.GetDraft(ctx, e.ID)
+	if err != nil {
+		t.Fatalf("GetDraft: %v", err)
+	}
+	race("update", func(i int) error {
+		d := draft(i)
+		d.UpdatedAt = d.UpdatedAt.Add(time.Hour)
+		_, err := repo.PutDraft(ctx, d, current.UpdatedAt)
+		return err
+	})
+	current, err = repo.GetDraft(ctx, e.ID)
+	if err != nil {
+		t.Fatalf("GetDraft: %v", err)
+	}
+	race("delete", func(int) error { return repo.DeleteDraft(ctx, e.ID, current.UpdatedAt) })
+	if _, err := repo.GetDraft(ctx, e.ID); !errors.Is(err, sdk.ErrNotFound) {
+		t.Errorf("GetDraft after the delete race = %v, want ErrNotFound", err)
 	}
 }
 
@@ -145,7 +321,7 @@ func testWorkingCopyCascades(t *testing.T, repos cms.Repositories) {
 	ctx := context.Background()
 	gone, kept := seedEntry(t, repos, "gone"), seedEntry(t, repos, "kept")
 	for _, e := range []content.Entry{gone, kept} {
-		if _, err := repos.Drafts.PutDraft(ctx, content.Draft{EntryID: e.ID, Snapshot: "{}", UpdatedAt: suiteBase}); err != nil {
+		if _, err := repos.Drafts.PutDraft(ctx, content.Draft{EntryID: e.ID, Snapshot: "{}", UpdatedAt: suiteBase}, time.Time{}); err != nil {
 			t.Fatalf("PutDraft: %v", err)
 		}
 		if _, err := repos.Revisions.AppendRevision(ctx, content.Revision{ID: ids.MustGenerate(), EntryID: e.ID, Snapshot: "{}", CreatedAt: suiteBase}); err != nil {

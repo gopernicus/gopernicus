@@ -131,9 +131,46 @@ test("media.upload sends one multipart file part and no JSON content type", asyn
 });
 
 test("checkContract compares the schema's contract with the client's", async () => {
-  const { fetch } = fakeFetch(json(200, { contract: "0.2", types: [], blocks: [], kinds: [] }), json(200, { contract: "0.1", types: [], blocks: [], kinds: [] }));
+  const { fetch } = fakeFetch(json(200, { contract: "0.3", types: [], blocks: [], kinds: [] }), json(200, { contract: "0.2", types: [], blocks: [], kinds: [] }));
   const c = createClient({ fetch });
 
-  assert.deepEqual(await c.checkContract(), { server: "0.2", client: "0.2", fit: "match" });
+  assert.deepEqual(await c.checkContract(), { server: "0.3", client: "0.3", fit: "match" });
   assert.equal((await c.checkContract()).fit, "major");
+});
+
+test("draft writes carry the token the editor holds, and a stale answer carries the stored one", async () => {
+  const stale = { message: "stale write", code: "stale", current_updated_at: "2026-12-18T10:00:00.000002Z" };
+  const { fetch, seen } = fakeFetch(
+    json(200, { entry_id: "e1", updated_at: "2026-12-18T10:00:00.000001Z" }),
+    json(200, { entry_id: "e1", updated_at: "2026-12-18T10:00:00.000002Z" }),
+    json(409, stale),
+    new Response(null, { status: 204 }),
+    json(200, { id: "e1" }),
+    json(200, { id: "e1" }),
+  );
+  const c = createClient({ fetch });
+
+  await c.drafts.save("e1", { title: "A" });
+  await c.drafts.save("e1", { title: "B" }, "2026-12-18T10:00:00.000001Z");
+  const err = await c.entries.publish("e1", "2026-12-18T10:00:00.000001Z").catch((e: unknown) => e);
+  assert.ok(err instanceof CmsApiError);
+  assert.equal(err.status, 409);
+  assert.equal(err.code, "stale");
+  assert.equal(err.currentUpdatedAt, "2026-12-18T10:00:00.000002Z");
+  await c.drafts.discard("e1", "2026-12-18T10:00:00.000002Z");
+  await c.entries.publish("e1");
+  await c.entries.publish("e1", "");
+
+  assert.equal(seen[0]?.body, JSON.stringify({ title: "A" }), "no token: the editor saw no draft");
+  assert.equal(seen[1]?.body, JSON.stringify({ title: "B", expected_updated_at: "2026-12-18T10:00:00.000001Z" }));
+  assert.equal(seen[2]?.body, JSON.stringify({ expected_updated_at: "2026-12-18T10:00:00.000001Z" }));
+  assert.deepEqual([seen[3]?.method, seen[3]?.body], ["DELETE", JSON.stringify({ expected_updated_at: "2026-12-18T10:00:00.000002Z" })]);
+  assert.equal(seen[4]?.body, undefined);
+  assert.equal(seen[5]?.body, undefined, "an empty token is no token");
+});
+
+test("a stale answer with no draft left has no current token", () => {
+  const gone = new CmsApiError(409, { message: "stale write", code: "stale", current_updated_at: "0001-01-01T00:00:00Z" });
+  assert.equal(gone.currentUpdatedAt, undefined);
+  assert.equal(new CmsApiError(409, { message: "x", code: "stale", current_updated_at: "2026-12-18T10:00:00Z" }).currentUpdatedAt, "2026-12-18T10:00:00Z");
 });

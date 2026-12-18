@@ -1,8 +1,10 @@
 package adminapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -31,6 +33,14 @@ type draftJSON struct {
 	UpdatedAt time.Time                  `json:"updated_at"`
 }
 
+// draftInput is the body of PUT entries/{id}/draft: an entry write plus the
+// draft token the editor holds. An omitted token means zero: the editor saw no
+// draft, so the save only creates one.
+type draftInput struct {
+	entryInput
+	ExpectedUpdatedAt time.Time `json:"expected_updated_at"`
+}
+
 // getDraft answers GET entries/{id}/draft, or 404 when none is pending.
 func (h *handlers) getDraft(w http.ResponseWriter, r *http.Request) {
 	d, err := h.entries.GetDraft(r.Context(), r.PathValue("id"))
@@ -44,7 +54,9 @@ func (h *handlers) getDraft(w http.ResponseWriter, r *http.Request) {
 // putDraft answers PUT entries/{id}/draft: the autosave. It takes the same
 // body as PUT entries/{id} and saves it as the working copy; the live entry
 // and the public site are unchanged until POST entries/{id}/publish.
-// Required fields and references are checked at publish, not here.
+// Required fields and references are checked at publish, not here. The write
+// is conditional on expected_updated_at (see draftInput); a lost race answers
+// 409 code "stale" with current_updated_at.
 func (h *handlers) putDraft(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	current, err := h.entries.Get(r.Context(), id)
@@ -52,7 +64,7 @@ func (h *handlers) putDraft(w http.ResponseWriter, r *http.Request) {
 		respondError(w, err)
 		return
 	}
-	body, err := web.DecodeJSONLimit[entryInput](r, maxEntryBodyBytes)
+	body, err := web.DecodeJSONLimit[draftInput](r, maxEntryBodyBytes)
 	if err != nil {
 		web.RespondJSONError(w, web.ErrValidation(err))
 		return
@@ -66,12 +78,12 @@ func (h *handlers) putDraft(w http.ResponseWriter, r *http.Request) {
 		respondError(w, fmt.Errorf("content type %q not registered: %w", current.Type, sdk.ErrNotFound))
 		return
 	}
-	in, err := toInput(ct, body)
+	in, err := toInput(ct, body.entryInput)
 	if err != nil {
 		respondError(w, err)
 		return
 	}
-	d, err := h.entries.SaveDraft(r.Context(), id, in, body.TermIDs)
+	d, err := h.entries.SaveDraft(r.Context(), id, in, body.TermIDs, body.ExpectedUpdatedAt)
 	if err != nil {
 		respondError(w, err)
 		return
@@ -79,13 +91,42 @@ func (h *handlers) putDraft(w http.ResponseWriter, r *http.Request) {
 	h.respondDraft(w, r, d, http.StatusOK)
 }
 
-// deleteDraft answers DELETE entries/{id}/draft: discard the working copy.
+// deleteDraft answers DELETE entries/{id}/draft: discard the working copy
+// while it still carries the body's expected_updated_at (see expectedToken).
 func (h *handlers) deleteDraft(w http.ResponseWriter, r *http.Request) {
-	if err := h.entries.DiscardDraft(r.Context(), r.PathValue("id")); err != nil {
+	expected, err := expectedToken(w, r)
+	if err != nil {
+		web.RespondJSONError(w, web.ErrValidation(err))
+		return
+	}
+	if err := h.entries.DiscardDraft(r.Context(), r.PathValue("id"), expected); err != nil {
 		respondError(w, err)
 		return
 	}
 	web.RespondNoContent(w)
+}
+
+// expectedToken reads the optional body of a conditional publish or discard,
+// {"expected_updated_at": token}. No body, no key, or null means zero: the
+// editor saw no draft.
+func expectedToken(w http.ResponseWriter, r *http.Request) (time.Time, error) {
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, web.DefaultBodyLimit))
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read body: %w", err)
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return time.Time{}, nil
+	}
+	r.Body = io.NopCloser(bytes.NewReader(data))
+	body, err := web.ReadBody(w, r, web.BodyKeyExpectedUpdatedAt)
+	if err != nil {
+		return time.Time{}, err
+	}
+	var expected time.Time
+	if body.OptStr(web.BodyKeyExpectedUpdatedAt) != nil {
+		expected = body.ExpectedUpdatedAt()
+	}
+	return expected, body.Err()
 }
 
 // respondDraft writes d through the entry codec.

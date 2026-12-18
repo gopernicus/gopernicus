@@ -4,7 +4,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { compareContract, CLIENT_CONTRACT, createClient, type Client, type Schema } from "@gopernicus/cms-client";
 import { coreEditors, KitProvider, type EditorRegistry } from "@gopernicus/cms-admin-kit";
-import { classifyFailure, contractNotice, loginHref, type BootFailure, type ContractNotice } from "./boot.ts";
+import { classifyFailure, contractNotice, defaultPreviewBase, loginHref, type BootFailure, type ContractNotice } from "./boot.ts";
 import { AdminContext, editableType, useAdmin, type AdminContextValue } from "./context.tsx";
 import { RouterProvider, useRouter } from "./router.tsx";
 import { matchRoute, normalizeBase, routePath } from "./routes.ts";
@@ -29,6 +29,13 @@ export interface AdminOptions {
   basePath?: string;
   /** Where the admin JSON API lives; default basePath + "/api". */
   apiBase?: string;
+  /**
+   * Where the entry preview lives ({previewBase}/{id}); default apiBase with
+   * its trailing "/api" replaced by "/preview". Set it whenever apiBase is not
+   * {adminPath}/api (the cms mounts both under the admin path): the default
+   * is only right for that layout.
+   */
+  previewBase?: string;
   /** Where a 401 sends the editor; return_to carries the path they were on. Unset shows a signed-out screen. */
   loginUrl?: string;
   branding?: Branding;
@@ -56,7 +63,7 @@ export function AdminApp(props: AdminAppProps) {
   );
 }
 
-function App({ base, apiBase, loginUrl, branding, editors, client: given }: AdminAppProps & { base: string }) {
+function App({ base, apiBase, previewBase, loginUrl, branding, editors, client: given }: AdminAppProps & { base: string }) {
   const name = branding?.name || "Content admin";
   const [boot, setBoot] = useState<Boot>({ kind: "loading" });
   const [notice, setNotice] = useState<string | null>(null);
@@ -65,6 +72,7 @@ function App({ base, apiBase, loginUrl, branding, editors, client: given }: Admi
   // Only a failed start-up signs the app out. A 401 on an action leaves the
   // screen (and its unsaved edits) in place; the screen says so in place.
   const client = useMemo(() => given ?? createClient({ baseUrl: apiBase ?? base + "/api" }), [given, apiBase, base]);
+  const preview = previewBase ?? defaultPreviewBase(apiBase ?? base + "/api");
 
   useEffect(() => {
     let live = true;
@@ -84,8 +92,8 @@ function App({ base, apiBase, loginUrl, branding, editors, client: given }: Admi
   }, [boot.kind, loginUrl]);
 
   const ctx = useMemo<AdminContextValue | null>(() => boot.kind === "ready"
-    ? { client, schema: boot.schema, name, loginUrl, notice, setNotice }
-    : null, [boot, client, name, loginUrl, notice]);
+    ? { client, schema: boot.schema, name, loginUrl, previewBase: preview, notice, setNotice }
+    : null, [boot, client, name, loginUrl, preview, notice]);
 
   return (
     <Shell branding={branding} name={name} schema={boot.kind === "ready" && boot.notice.kind !== "block" ? boot.schema : null}>

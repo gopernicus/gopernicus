@@ -217,22 +217,28 @@ func (s *Service) ListByTerm(ctx context.Context, termID string, q content.Entry
 	return s.entries.ListByTerm(ctx, termID, q)
 }
 
-// Publish publishes the entry. With a working copy wired and a draft pending,
-// it applies the draft (fully validated), then its terms, appends a revision
-// and deletes the draft; see publishDraft. Otherwise it marks the stored row
-// published and, with a working copy wired, appends a revision.
-func (s *Service) Publish(ctx context.Context, id string) (content.Entry, error) {
+// PublishIfUnchanged publishes the entry while its draft still carries the
+// token expected (zero: the caller saw no draft), and otherwise returns
+// *sdk.StaleError with the current token, so nobody publishes a draft they
+// have not seen. With a draft pending it applies the draft (fully validated),
+// then its terms, appends a revision and deletes the draft; see publishDraft.
+// Otherwise it marks the stored row published and, with a working copy wired,
+// appends a revision. The token is ignored when no working copy is wired.
+func (s *Service) PublishIfUnchanged(ctx context.Context, id string, expected time.Time) (content.Entry, error) {
 	e, err := s.entries.Get(ctx, id)
 	if err != nil {
 		return content.Entry{}, err
 	}
 	if s.drafts != nil {
 		d, err := s.drafts.GetDraft(ctx, id)
-		switch {
-		case err == nil:
-			return s.publishDraft(ctx, d)
-		case !errors.Is(err, sdk.ErrNotFound):
+		if err != nil && !errors.Is(err, sdk.ErrNotFound) {
 			return content.Entry{}, err
+		}
+		if !d.UpdatedAt.Equal(expected) {
+			return content.Entry{}, &sdk.StaleError{CurrentUpdatedAt: d.UpdatedAt}
+		}
+		if err == nil {
+			return s.publishDraft(ctx, d)
 		}
 	}
 	e.Publish(s.clock())

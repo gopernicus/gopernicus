@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/gopernicus/gopernicus/pockets"
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/content"
@@ -50,7 +51,7 @@ const (
 	// ContractVersion is the admin API contract the schema endpoint reports.
 	// Admin clients check it at startup: a major mismatch blocks, a minor
 	// drift warns.
-	ContractVersion = "0.2"
+	ContractVersion = "0.3"
 
 	// maxEntryBodyBytes bounds an entry write's JSON. The registry caps each
 	// field value at content.MaxFieldValueBytes; this leaves room for several.
@@ -74,14 +75,14 @@ type entryService interface {
 	GetSingleton(ctx context.Context, typeSlug string) (content.Entry, error)
 	Delete(ctx context.Context, id string) error
 	List(ctx context.Context, q content.EntryQuery) (list.Page[content.Entry], error)
-	Publish(ctx context.Context, id string) (content.Entry, error)
+	PublishIfUnchanged(ctx context.Context, id string, expected time.Time) (content.Entry, error)
 	Unpublish(ctx context.Context, id string) (content.Entry, error)
 	SetTerms(ctx context.Context, entryID string, termIDs []string) error
 
 	HasWorkingCopy() bool
-	SaveDraft(ctx context.Context, id string, in entrysvc.Input, termIDs []string) (entrysvc.Draft, error)
+	SaveDraft(ctx context.Context, id string, in entrysvc.Input, termIDs []string, expected time.Time) (entrysvc.Draft, error)
 	GetDraft(ctx context.Context, id string) (entrysvc.Draft, error)
-	DiscardDraft(ctx context.Context, id string) error
+	DiscardDraft(ctx context.Context, id string, expected time.Time) error
 }
 
 // termService is the slice of the taxonomy service the admin API uses.

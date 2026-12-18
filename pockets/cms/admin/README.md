@@ -53,6 +53,11 @@ createAdmin({ basePath: "/admin", loginUrl: "/login" }).mount(document.getElemen
 ```
 
 - `apiBase` defaults to `basePath + "/api"`.
+- `previewBase` (the entry preview, `{previewBase}/{id}`) defaults to
+  `apiBase` with its trailing `/api` replaced by `/preview`. Set it whenever
+  `apiBase` is not `{adminPath}/api`, the cms's own layout: an API behind a
+  proxy or on another path otherwise previews at a path the cms does not
+  serve.
 - A 401 when the admin starts sends the editor to `loginUrl` with
   `?return_to=<path>`. With `loginUrl` unset, the admin shows a "You're signed
   out" screen asking the editor to sign in again and reload.

@@ -91,21 +91,28 @@ func (r refDrafts) GetDraft(_ context.Context, entryID string) (content.Draft, e
 	return d, nil
 }
 
-func (r refDrafts) PutDraft(_ context.Context, d content.Draft) (content.Draft, error) {
+func (r refDrafts) PutDraft(_ context.Context, d content.Draft, expected time.Time) (content.Draft, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, ok := r.entries[d.EntryID]; !ok {
 		return content.Draft{}, sdk.ErrNotFound // the foreign key SQL enforces
 	}
+	if current := r.drafts[d.EntryID].UpdatedAt; !current.Equal(expected) {
+		return content.Draft{}, &sdk.StaleError{CurrentUpdatedAt: current}
+	}
 	r.drafts[d.EntryID] = d
 	return d, nil
 }
 
-func (r refDrafts) DeleteDraft(_ context.Context, entryID string) error {
+func (r refDrafts) DeleteDraft(_ context.Context, entryID string, expected time.Time) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, ok := r.drafts[entryID]; !ok {
+	d, ok := r.drafts[entryID]
+	switch {
+	case !ok && expected.IsZero():
 		return sdk.ErrNotFound
+	case !d.UpdatedAt.Equal(expected):
+		return &sdk.StaleError{CurrentUpdatedAt: d.UpdatedAt}
 	}
 	delete(r.drafts, entryID)
 	return nil

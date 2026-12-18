@@ -43,9 +43,14 @@ export function EntryList({ type }: { type: string }) {
   // Bumped by every fresh load, so a "Load more" answer for older filters is dropped.
   const generation = useRef(0);
   const ids = { q: useId(), status: useId(), order: useId() };
-  // The notice the previous screen left ("Deleted …") shows once.
-  const [shownNotice] = useState(notice);
-  useEffect(() => { if (notice) setNotice(null); }, [notice, setNotice]);
+  // The notice the previous screen left ("Deleted …") shows once, also when
+  // it arrives after this screen (a final save that failed on the way out).
+  const [shownNotice, setShownNotice] = useState(notice);
+  useEffect(() => {
+    if (!notice) return;
+    setShownNotice(notice);
+    setNotice(null);
+  }, [notice, setNotice]);
 
   // Search waits for a pause in typing.
   useEffect(() => {

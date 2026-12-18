@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/content"
 	"github.com/gopernicus/gopernicus/sdk"
@@ -22,13 +24,20 @@ func (f *fakeDrafts) GetDraft(_ context.Context, id string) (content.Draft, erro
 	}
 	return d, nil
 }
-func (f *fakeDrafts) PutDraft(_ context.Context, d content.Draft) (content.Draft, error) {
+func (f *fakeDrafts) PutDraft(_ context.Context, d content.Draft, expected time.Time) (content.Draft, error) {
+	if current := f.byEntry[d.EntryID].UpdatedAt; !current.Equal(expected) {
+		return content.Draft{}, &sdk.StaleError{CurrentUpdatedAt: current}
+	}
 	f.byEntry[d.EntryID] = d
 	return d, nil
 }
-func (f *fakeDrafts) DeleteDraft(_ context.Context, id string) error {
-	if _, ok := f.byEntry[id]; !ok {
+func (f *fakeDrafts) DeleteDraft(_ context.Context, id string, expected time.Time) error {
+	d, ok := f.byEntry[id]
+	if !ok && expected.IsZero() {
 		return sdk.ErrNotFound
+	}
+	if !d.UpdatedAt.Equal(expected) {
+		return &sdk.StaleError{CurrentUpdatedAt: d.UpdatedAt}
 	}
 	delete(f.byEntry, id)
 	return nil
@@ -72,7 +81,7 @@ func TestWorkingCopy_AutosaveNeverTouchesTheLiveRow(t *testing.T) {
 	svc, repo, _, _, e := wcService(t)
 
 	// Half-finished: the required rating is missing. Autosave still saves.
-	d, err := svc.SaveDraft(ctx, e.ID, Input{Title: "Draft title", Body: "new words"}, []string{"t1"})
+	d, err := svc.SaveDraft(ctx, e.ID, Input{Title: "Draft title", Body: "new words"}, []string{"t1"}, time.Time{})
 	if err != nil {
 		t.Fatalf("SaveDraft: %v", err)
 	}
@@ -90,10 +99,10 @@ func TestWorkingCopy_AutosaveNeverTouchesTheLiveRow(t *testing.T) {
 		t.Errorf("WorkingCopy = %+v (err %v)", wc, err)
 	}
 
-	if _, err := svc.SaveDraft(ctx, e.ID, Input{Title: "x", Fields: content.Fields{"nope": {Raw: "1"}}}, nil); !errors.Is(err, sdk.ErrInvalidInput) {
+	if _, err := svc.SaveDraft(ctx, e.ID, Input{Title: "x", Fields: content.Fields{"nope": {Raw: "1"}}}, nil, time.Time{}); !errors.Is(err, sdk.ErrInvalidInput) {
 		t.Errorf("undeclared field = %v, want ErrInvalidInput", err)
 	}
-	if _, err := svc.SaveDraft(ctx, "missing", Input{Title: "x"}, nil); !errors.Is(err, sdk.ErrNotFound) {
+	if _, err := svc.SaveDraft(ctx, "missing", Input{Title: "x"}, nil, time.Time{}); !errors.Is(err, sdk.ErrNotFound) {
 		t.Errorf("missing entry = %v, want ErrNotFound", err)
 	}
 }
@@ -104,10 +113,10 @@ func TestWorkingCopy_PublishAppliesTheDraft(t *testing.T) {
 	rb := newRecordingBus(t)
 	svc.events = rb
 
-	if _, err := svc.SaveDraft(ctx, e.ID, Input{Title: "New title", Fields: content.Fields{"rating": {Kind: content.KindNumber, Raw: "5"}}}, []string{"t1", "t2"}); err != nil {
+	if _, err := svc.SaveDraft(ctx, e.ID, Input{Title: "New title", Fields: content.Fields{"rating": {Kind: content.KindNumber, Raw: "5"}}}, []string{"t1", "t2"}, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := svc.Publish(ctx, e.ID)
+	got, err := publishPending(ctx, svc, e.ID)
 	if err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
@@ -139,18 +148,18 @@ func TestWorkingCopy_DraftSlug(t *testing.T) {
 	rating := content.Fields{"rating": {Kind: content.KindNumber, Raw: "4"}}
 
 	// A retitled draft keeps the live slug through preview and publish.
-	if _, err := svc.SaveDraft(ctx, e.ID, Input{Title: "Retitled", Fields: rating}, nil); err != nil {
+	if _, err := svc.SaveDraft(ctx, e.ID, Input{Title: "Retitled", Fields: rating}, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if wc, _ := svc.WorkingCopy(ctx, e.ID); wc.Slug != "live-title" {
 		t.Errorf("preview slug = %q, want the live slug", wc.Slug)
 	}
-	if got, err := svc.Publish(ctx, e.ID); err != nil || got.Slug != "live-title" {
+	if got, err := publishPending(ctx, svc, e.ID); err != nil || got.Slug != "live-title" {
 		t.Fatalf("publish retitled: slug=%q err=%v", got.Slug, err)
 	}
 
 	// A draft's explicit slug shows in preview and lands on publish.
-	if _, err := svc.SaveDraft(ctx, e.ID, Input{Title: "Retitled", Slug: "New Home", Fields: rating}, nil); err != nil {
+	if _, err := svc.SaveDraft(ctx, e.ID, Input{Title: "Retitled", Slug: "New Home", Fields: rating}, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if live := repo.entries[e.ID]; live.Slug != "live-title" {
@@ -159,7 +168,7 @@ func TestWorkingCopy_DraftSlug(t *testing.T) {
 	if wc, _ := svc.WorkingCopy(ctx, e.ID); wc.Slug != "new-home" {
 		t.Errorf("preview slug = %q, want new-home", wc.Slug)
 	}
-	if got, err := svc.Publish(ctx, e.ID); err != nil || got.Slug != "new-home" {
+	if got, err := publishPending(ctx, svc, e.ID); err != nil || got.Slug != "new-home" {
 		t.Fatalf("publish with slug: slug=%q err=%v", got.Slug, err)
 	}
 	var snap snapshot
@@ -168,10 +177,10 @@ func TestWorkingCopy_DraftSlug(t *testing.T) {
 	}
 
 	// An unsluggable draft slug saves (autosave is lenient) but never publishes.
-	if _, err := svc.SaveDraft(ctx, e.ID, Input{Title: "Retitled", Slug: "!!!", Fields: rating}, nil); err != nil {
+	if _, err := svc.SaveDraft(ctx, e.ID, Input{Title: "Retitled", Slug: "!!!", Fields: rating}, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Publish(ctx, e.ID); !errors.Is(err, sdk.ErrInvalidInput) {
+	if _, err := publishPending(ctx, svc, e.ID); !errors.Is(err, sdk.ErrInvalidInput) {
 		t.Errorf("publish unsluggable slug: err=%v, want ErrInvalidInput", err)
 	}
 }
@@ -179,10 +188,10 @@ func TestWorkingCopy_DraftSlug(t *testing.T) {
 func TestWorkingCopy_InvalidDraftDoesNotPublish(t *testing.T) {
 	ctx := context.Background()
 	svc, repo, drafts, revs, e := wcService(t)
-	if _, err := svc.SaveDraft(ctx, e.ID, Input{Title: "No rating"}, nil); err != nil {
+	if _, err := svc.SaveDraft(ctx, e.ID, Input{Title: "No rating"}, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Publish(ctx, e.ID); !errors.Is(err, sdk.ErrInvalidInput) {
+	if _, err := publishPending(ctx, svc, e.ID); !errors.Is(err, sdk.ErrInvalidInput) {
 		t.Fatalf("Publish = %v, want ErrInvalidInput (rating is required)", err)
 	}
 	if repo.entries[e.ID].Title != "Live title" || len(revs.revs) != 0 {
@@ -196,18 +205,18 @@ func TestWorkingCopy_InvalidDraftDoesNotPublish(t *testing.T) {
 func TestWorkingCopy_FailedRevisionKeepsTheDraftAndRetries(t *testing.T) {
 	ctx := context.Background()
 	svc, _, drafts, revs, e := wcService(t)
-	if _, err := svc.SaveDraft(ctx, e.ID, Input{Title: "Retry me", Fields: content.Fields{"rating": {Kind: content.KindNumber, Raw: "3"}}}, nil); err != nil {
+	if _, err := svc.SaveDraft(ctx, e.ID, Input{Title: "Retry me", Fields: content.Fields{"rating": {Kind: content.KindNumber, Raw: "3"}}}, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	revs.fail = true
-	if _, err := svc.Publish(ctx, e.ID); !errors.Is(err, errRevisionDown) {
+	if _, err := publishPending(ctx, svc, e.ID); !errors.Is(err, errRevisionDown) {
 		t.Fatalf("Publish = %v, want the revision error", err)
 	}
 	if _, pending := drafts.byEntry[e.ID]; !pending {
 		t.Fatal("draft dropped although the revision failed")
 	}
 	revs.fail = false
-	if got, err := svc.Publish(ctx, e.ID); err != nil || got.Title != "Retry me" {
+	if got, err := publishPending(ctx, svc, e.ID); err != nil || got.Title != "Retry me" {
 		t.Fatalf("retry = %+v, %v", got, err)
 	}
 	if _, pending := drafts.byEntry[e.ID]; pending || len(revs.revs) != 1 {
@@ -221,13 +230,13 @@ func TestWorkingCopy_PublishWithoutDraftStillRecordsARevision(t *testing.T) {
 	if _, err := svc.Unpublish(ctx, e.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Publish(ctx, e.ID); err != nil {
+	if _, err := publishPending(ctx, svc, e.ID); err != nil {
 		t.Fatal(err)
 	}
 	if len(revs.revs) != 1 {
 		t.Errorf("revisions = %d, want 1", len(revs.revs))
 	}
-	if err := svc.DiscardDraft(ctx, e.ID); !errors.Is(err, sdk.ErrNotFound) {
+	if err := svc.DiscardDraft(ctx, e.ID, time.Time{}); !errors.Is(err, sdk.ErrNotFound) {
 		t.Errorf("DiscardDraft(none) = %v, want ErrNotFound", err)
 	}
 }
@@ -244,13 +253,126 @@ func TestWorkingCopy_Unwired(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.SaveDraft(ctx, e.ID, Input{Title: "x"}, nil); !errors.Is(err, ErrNoWorkingCopy) {
+	if _, err := svc.SaveDraft(ctx, e.ID, Input{Title: "x"}, nil, time.Time{}); !errors.Is(err, ErrNoWorkingCopy) {
 		t.Errorf("SaveDraft = %v, want ErrNoWorkingCopy", err)
 	}
-	if got, err := svc.Publish(ctx, e.ID); err != nil || got.Status != content.StatusPublished {
+	if got, err := publishPending(ctx, svc, e.ID); err != nil || got.Status != content.StatusPublished {
 		t.Errorf("Publish without a working copy = %+v, %v", got, err)
 	}
 	if wc, err := svc.WorkingCopy(ctx, e.ID); err != nil || wc.Title != "T" {
 		t.Errorf("WorkingCopy without a working copy = %+v, %v", wc, err)
+	}
+}
+
+func TestWorkingCopy_DraftTokens(t *testing.T) {
+	ctx := context.Background()
+	svc, _, drafts, _, e := wcService(t)
+	in := Input{Title: "Tokened", Fields: content.Fields{"rating": {Kind: content.KindNumber, Raw: "4"}}}
+	var stale *sdk.StaleError
+
+	first, err := svc.SaveDraft(ctx, e.ID, in, nil, time.Time{})
+	if err != nil {
+		t.Fatalf("SaveDraft(zero): %v", err)
+	}
+	if want := fixedClock()(); !first.UpdatedAt.Equal(want) {
+		t.Errorf("first token = %v, want the clock %v", first.UpdatedAt, want)
+	}
+	// The clock has not moved: the next token still moves past the last.
+	second, err := svc.SaveDraft(ctx, e.ID, in, nil, first.UpdatedAt)
+	if err != nil {
+		t.Fatalf("SaveDraft(first token): %v", err)
+	}
+	if want := first.UpdatedAt.Add(time.Microsecond); !second.UpdatedAt.Equal(want) {
+		t.Errorf("same-tick token = %v, want %v", second.UpdatedAt, want)
+	}
+	// Another tab still holding the first token, or none, loses.
+	if _, err := svc.SaveDraft(ctx, e.ID, in, nil, first.UpdatedAt); !errors.As(err, &stale) || !stale.CurrentUpdatedAt.Equal(second.UpdatedAt) {
+		t.Errorf("SaveDraft(old token) = %v, want StaleError at %v", err, second.UpdatedAt)
+	}
+	if _, err := svc.SaveDraft(ctx, e.ID, in, nil, time.Time{}); !errors.As(err, &stale) {
+		t.Errorf("SaveDraft(zero over a draft) = %v, want StaleError", err)
+	}
+	if err := svc.DiscardDraft(ctx, e.ID, first.UpdatedAt); !errors.As(err, &stale) {
+		t.Errorf("DiscardDraft(old token) = %v, want StaleError", err)
+	}
+	if _, err := svc.PublishIfUnchanged(ctx, e.ID, first.UpdatedAt); !errors.As(err, &stale) || !stale.CurrentUpdatedAt.Equal(second.UpdatedAt) {
+		t.Errorf("PublishIfUnchanged(old token) = %v, want StaleError at %v", err, second.UpdatedAt)
+	}
+	if _, pending := drafts.byEntry[e.ID]; !pending {
+		t.Fatal("a stale publish or discard dropped the draft")
+	}
+	if _, err := svc.PublishIfUnchanged(ctx, e.ID, second.UpdatedAt); err != nil {
+		t.Fatalf("PublishIfUnchanged(current token): %v", err)
+	}
+	if _, pending := drafts.byEntry[e.ID]; pending {
+		t.Error("draft still pending after publish")
+	}
+	// After publish the token is zero again: expecting the old one is stale.
+	if _, err := svc.SaveDraft(ctx, e.ID, in, nil, second.UpdatedAt); !errors.As(err, &stale) || !stale.CurrentUpdatedAt.IsZero() {
+		t.Errorf("SaveDraft(token of a published draft) = %v, want StaleError at zero", err)
+	}
+	if _, err := svc.PublishIfUnchanged(ctx, e.ID, time.Time{}); err != nil {
+		t.Errorf("PublishIfUnchanged(zero, no draft) = %v", err)
+	}
+	if err := svc.DiscardDraft(ctx, e.ID, time.Time{}); !errors.Is(err, sdk.ErrNotFound) {
+		t.Errorf("DiscardDraft(zero, no draft) = %v, want ErrNotFound", err)
+	}
+}
+
+// racingDrafts lands another tab's autosave between publish's read and its
+// delete.
+type racingDrafts struct {
+	*fakeDrafts
+	raced bool
+}
+
+func (r *racingDrafts) DeleteDraft(ctx context.Context, id string, expected time.Time) error {
+	if !r.raced {
+		r.raced = true
+		d := r.byEntry[id]
+		d.Snapshot = strings.Replace(d.Snapshot, "Publish me", "Typed meanwhile", 1)
+		d.UpdatedAt = d.UpdatedAt.Add(time.Second)
+		r.byEntry[id] = d
+	}
+	return r.fakeDrafts.DeleteDraft(ctx, id, expected)
+}
+
+func TestWorkingCopy_PublishKeepsAnAutosaveThatLandsMidway(t *testing.T) {
+	ctx := context.Background()
+	svc, repo, drafts, revs, e := wcService(t)
+	racing := &racingDrafts{fakeDrafts: drafts}
+	svc.SetWorkingCopy(racing, revs)
+	d, err := svc.SaveDraft(ctx, e.ID, Input{Title: "Publish me", Fields: content.Fields{"rating": {Kind: content.KindNumber, Raw: "4"}}}, nil, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.PublishIfUnchanged(ctx, e.ID, d.UpdatedAt); err != nil {
+		t.Fatalf("PublishIfUnchanged: %v", err)
+	}
+	if repo.entries[e.ID].Title != "Publish me" {
+		t.Errorf("live title = %q, want the published draft's", repo.entries[e.ID].Title)
+	}
+	left, err := svc.GetDraft(ctx, e.ID)
+	if err != nil || left.Input.Title != "Typed meanwhile" {
+		t.Errorf("the mid-publish autosave was lost: %+v (err %v)", left, err)
+	}
+}
+
+// publishPending publishes whatever draft is pending, as an editor holding
+// its token would.
+func publishPending(ctx context.Context, svc *Service, id string) (content.Entry, error) {
+	var expected time.Time
+	if svc.drafts != nil {
+		if d, err := svc.drafts.GetDraft(ctx, id); err == nil {
+			expected = d.UpdatedAt
+		}
+	}
+	return svc.PublishIfUnchanged(ctx, id, expected)
+}
+
+func TestWorkingCopy_DiscardMissingEntryIsNotFound(t *testing.T) {
+	svc, _, _, _, _ := wcService(t)
+	if err := svc.DiscardDraft(context.Background(), "missing", time.Now()); !errors.Is(err, sdk.ErrNotFound) {
+		t.Errorf("DiscardDraft(missing entry) = %v, want ErrNotFound", err)
 	}
 }

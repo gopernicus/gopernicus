@@ -116,6 +116,9 @@ func Run(t *testing.T, newRepos func(t *testing.T) cms.Repositories) {
 
 	t.Run("WorkingCopy", func(t *testing.T) {
 		t.Run("DraftsRoundTrip", func(t *testing.T) { testDraftsRoundTrip(t, newRepos(t)) })
+		t.Run("DraftsConditional", func(t *testing.T) { testDraftsConditional(t, newRepos(t)) })
+		t.Run("DraftsStoredToken", func(t *testing.T) { testDraftsStoredToken(t, newRepos(t)) })
+		t.Run("DraftsConcurrentWriters", func(t *testing.T) { testDraftsConcurrentWriters(t, newRepos(t)) })
 		t.Run("RevisionsAppendAndList", func(t *testing.T) { testRevisionsAppendAndList(t, newRepos(t)) })
 		t.Run("Cascades", func(t *testing.T) { testWorkingCopyCascades(t, newRepos(t)) })
 	})

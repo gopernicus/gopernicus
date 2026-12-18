@@ -2,6 +2,7 @@ package adminapi
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -31,20 +32,27 @@ func (m *memDrafts) GetDraft(_ context.Context, id string) (content.Draft, error
 	}
 	return d, nil
 }
-func (m *memDrafts) PutDraft(ctx context.Context, d content.Draft) (content.Draft, error) {
+func (m *memDrafts) PutDraft(ctx context.Context, d content.Draft, expected time.Time) (content.Draft, error) {
 	if _, err := m.store.Get(ctx, d.EntryID); err != nil {
 		return content.Draft{}, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if current := m.byEntry[d.EntryID].UpdatedAt; !current.Equal(expected) {
+		return content.Draft{}, &sdk.StaleError{CurrentUpdatedAt: current}
+	}
 	m.byEntry[d.EntryID] = d
 	return d, nil
 }
-func (m *memDrafts) DeleteDraft(_ context.Context, id string) error {
+func (m *memDrafts) DeleteDraft(_ context.Context, id string, expected time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, ok := m.byEntry[id]; !ok {
+	d, ok := m.byEntry[id]
+	if !ok && expected.IsZero() {
 		return sdk.ErrNotFound
+	}
+	if !d.UpdatedAt.Equal(expected) {
+		return &sdk.StaleError{CurrentUpdatedAt: d.UpdatedAt}
 	}
 	delete(m.byEntry, id)
 	return nil
@@ -97,15 +105,24 @@ func TestDraftLifecycle(t *testing.T) {
 		t.Errorf("live entry after autosave = title %q has_draft %t; want Live, true", live.Title, live.HasDraft)
 	}
 
-	if code := call(t, h, "POST", Prefix+"/entries/"+e.ID+"/publish", "", &live); code != http.StatusOK || live.Title != "Draft" || live.HasDraft {
+	// Publishing without the token means "I saw no draft": stale, and the
+	// draft stays.
+	var stale web.Error
+	if code := call(t, h, "POST", Prefix+"/entries/"+e.ID+"/publish", "", &stale); code != http.StatusConflict || stale.Code != "stale" {
+		t.Fatalf("publish without the token = %d %+v, want 409 stale", code, stale)
+	}
+	if code := call(t, h, "POST", Prefix+"/entries/"+e.ID+"/publish", token(d.UpdatedAt), &live); code != http.StatusOK || live.Title != "Draft" || live.HasDraft {
 		t.Fatalf("publish draft = %d %q has_draft %t", code, live.Title, live.HasDraft)
 	}
 	if code := call(t, h, "GET", draftURL, "", nil); code != http.StatusNotFound {
 		t.Errorf("draft survived publish: %d", code)
 	}
 
-	call(t, h, "PUT", draftURL, `{"title":"Abandoned"}`, nil)
-	if code := call(t, h, "DELETE", draftURL, "", nil); code != http.StatusNoContent {
+	call(t, h, "PUT", draftURL, `{"title":"Abandoned"}`, &d)
+	if code := call(t, h, "DELETE", draftURL, "", nil); code != http.StatusConflict {
+		t.Fatalf("DELETE draft without the token = %d, want 409", code)
+	}
+	if code := call(t, h, "DELETE", draftURL, token(d.UpdatedAt), nil); code != http.StatusNoContent {
 		t.Fatalf("DELETE draft = %d", code)
 	}
 	if code := call(t, h, "DELETE", draftURL, "", nil); code != http.StatusNotFound {
@@ -148,6 +165,86 @@ func TestDraftRefusals(t *testing.T) {
 	}
 }
 
+// token is a conditional write's body for t.
+func token(t time.Time) string {
+	return `{"expected_updated_at":"` + t.UTC().Format(time.RFC3339Nano) + `"}`
+}
+
+// TestDraftStaleTokens: each draft write is conditional on the token the
+// editor holds; a lost race answers 409 code "stale" with the current token
+// and changes nothing.
+func TestDraftStaleTokens(t *testing.T) {
+	h := newAPI(t)
+	var e entryJSON
+	call(t, h, "POST", Prefix+"/entries", `{"type":"article","template":"default","title":"T"}`, &e)
+	draftURL := Prefix + "/entries/" + e.ID + "/draft"
+	put := func(body string, expected time.Time) (int, draftJSON, web.Error) {
+		t.Helper()
+		if !expected.IsZero() {
+			body = strings.TrimSuffix(body, "}") + `,"expected_updated_at":"` + expected.UTC().Format(time.RFC3339Nano) + `"}`
+		}
+		req := httptest.NewRequest("PUT", draftURL, strings.NewReader(body))
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		var d draftJSON
+		var werr web.Error
+		if rec.Code == http.StatusOK {
+			_ = json.Unmarshal(rec.Body.Bytes(), &d)
+		} else {
+			_ = json.Unmarshal(rec.Body.Bytes(), &werr)
+		}
+		return rec.Code, d, werr
+	}
+
+	code, first, _ := put(`{"title":"tab A"}`, time.Time{})
+	if code != http.StatusOK {
+		t.Fatalf("first PUT = %d", code)
+	}
+	code, second, _ := put(`{"title":"tab A again"}`, first.UpdatedAt)
+	if code != http.StatusOK || !second.UpdatedAt.After(first.UpdatedAt) {
+		t.Fatalf("PUT with the token = %d, token %v after %v", code, second.UpdatedAt, first.UpdatedAt)
+	}
+	// Tab B still holds the first token; a tab that saw no draft holds zero.
+	for name, expected := range map[string]time.Time{"old token": first.UpdatedAt, "no token": {}} {
+		code, _, werr := put(`{"title":"tab B"}`, expected)
+		if code != http.StatusConflict || werr.Code != "stale" {
+			t.Fatalf("%s: PUT = %d %+v, want 409 stale", name, code, werr)
+		}
+		if current, err := time.Parse(time.RFC3339Nano, werr.CurrentUpdatedAt); err != nil || !current.Equal(second.UpdatedAt) {
+			t.Errorf("%s: current_updated_at = %q, want %v", name, werr.CurrentUpdatedAt, second.UpdatedAt)
+		}
+	}
+	var got draftJSON
+	call(t, h, "GET", draftURL, "", &got)
+	if got.Title != "tab A again" || !got.UpdatedAt.Equal(second.UpdatedAt) {
+		t.Errorf("a stale write changed the draft: %+v", got)
+	}
+
+	var werr web.Error
+	if code := call(t, h, "DELETE", draftURL, token(first.UpdatedAt), &werr); code != http.StatusConflict || werr.Code != "stale" {
+		t.Errorf("DELETE with an old token = %d %+v, want 409 stale", code, werr)
+	}
+	if code := call(t, h, "POST", Prefix+"/entries/"+e.ID+"/publish", token(first.UpdatedAt), &werr); code != http.StatusConflict || werr.Code != "stale" {
+		t.Errorf("publish with an old token = %d %+v, want 409 stale", code, werr)
+	}
+	for _, body := range []string{`{"expected_updated_at":"yesterday"}`, `{"expected_updated_at":1}`, `{"other":"x"}`, `[]`} {
+		if code := call(t, h, "POST", Prefix+"/entries/"+e.ID+"/publish", body, nil); code != http.StatusBadRequest {
+			t.Errorf("publish body %s = %d, want 400", body, code)
+		}
+	}
+	if code, _, _ := put(`{"title":"x","expected_updated_at":"yesterday"}`, time.Time{}); code != http.StatusBadRequest {
+		t.Errorf("PUT with a malformed token = %d, want 400", code)
+	}
+	if code := call(t, h, "DELETE", draftURL, `{"expected_updated_at":null}`, nil); code != http.StatusConflict {
+		t.Errorf("DELETE with a null token over a draft = %d, want 409", code)
+	}
+	if code := call(t, h, "DELETE", draftURL, token(second.UpdatedAt), nil); code != http.StatusNoContent {
+		t.Errorf("DELETE with the current token = %d, want 204", code)
+	}
+}
+
 // TestAutosaveDoesNotPurge: a draft write leaves cached pages alone; the
 // publish that applies it purges.
 func TestAutosaveDoesNotPurge(t *testing.T) {
@@ -159,13 +256,16 @@ func TestAutosaveDoesNotPurge(t *testing.T) {
 	if err := cache.Set(ctx, "page:v2:home", []byte("x"), time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	if code := call(t, h, "PUT", Prefix+"/entries/"+e.ID+"/draft", `{"title":"autosaved"}`, nil); code != http.StatusOK {
+	var d draftJSON
+	if code := call(t, h, "PUT", Prefix+"/entries/"+e.ID+"/draft", `{"title":"autosaved"}`, &d); code != http.StatusOK {
 		t.Fatalf("PUT draft = %d", code)
 	}
 	if _, ok, _ := cache.Get(ctx, "page:v2:home"); !ok {
 		t.Error("autosave purged the page cache")
 	}
-	call(t, h, "POST", Prefix+"/entries/"+e.ID+"/publish", "", nil)
+	if code := call(t, h, "POST", Prefix+"/entries/"+e.ID+"/publish", token(d.UpdatedAt), nil); code != http.StatusOK {
+		t.Fatalf("publish = %d", code)
+	}
 	if _, ok, _ := cache.Get(ctx, "page:v2:home"); ok {
 		t.Error("publish left a cached page")
 	}
@@ -186,5 +286,48 @@ func TestDraftRoutesNeedAWorkingCopy(t *testing.T) {
 	Mount(h, Deps{Registry: reg, Entries: noWorkingCopy{}, Terms: f, Menus: f, Media: f, Inquiries: f}, nil)
 	if code := call(t, h, "GET", Prefix+"/entries/x/draft", "", nil); code != http.StatusNotFound {
 		t.Errorf("GET draft without a working copy = %d, want no route", code)
+	}
+}
+
+// TestDraftTokenEdges: publishing with no token and no draft is the plain
+// publish; a token for a draft that is gone is stale with the zero instant
+// as the current token; an oversized token body answers 413.
+func TestDraftTokenEdges(t *testing.T) {
+	h := newAPI(t)
+	var e entryJSON
+	call(t, h, "POST", Prefix+"/entries", `{"type":"article","template":"default","title":"Edges"}`, &e)
+	draftURL := Prefix + "/entries/" + e.ID + "/draft"
+
+	if code := call(t, h, "POST", Prefix+"/entries/"+e.ID+"/publish", "", &e); code != http.StatusOK || e.Status != "published" {
+		t.Fatalf("publish without a token or a draft = %d %q, want 200 published", code, e.Status)
+	}
+	var d draftJSON
+	call(t, h, "PUT", draftURL, `{"title":"Edges 2"}`, &d)
+	if code := call(t, h, "DELETE", draftURL, token(d.UpdatedAt), nil); code != http.StatusNoContent {
+		t.Fatalf("DELETE = %d", code)
+	}
+	for _, tc := range []struct{ method, url, body string }{
+		{"PUT", draftURL, `{"title":"late","expected_updated_at":"` + d.UpdatedAt.UTC().Format(time.RFC3339Nano) + `"}`},
+		{"POST", Prefix + "/entries/" + e.ID + "/publish", token(d.UpdatedAt)},
+		{"DELETE", draftURL, token(d.UpdatedAt)},
+	} {
+		var werr web.Error
+		if code := call(t, h, tc.method, tc.url, tc.body, &werr); code != http.StatusConflict || werr.Code != "stale" {
+			t.Errorf("%s with the token of a gone draft = %d %+v, want 409 stale", tc.method, code, werr)
+			continue
+		}
+		if current, err := time.Parse(time.RFC3339Nano, werr.CurrentUpdatedAt); err != nil || !current.IsZero() {
+			t.Errorf("%s: current_updated_at = %q, want the zero instant (no draft)", tc.method, werr.CurrentUpdatedAt)
+		}
+	}
+	huge := `{"expected_updated_at":"` + strings.Repeat("x", web.DefaultBodyLimit) + `"}`
+	if code := call(t, h, "POST", Prefix+"/entries/"+e.ID+"/publish", huge, nil); code != http.StatusRequestEntityTooLarge {
+		t.Errorf("oversized publish body = %d, want 413", code)
+	}
+	if code := call(t, h, "DELETE", draftURL, huge, nil); code != http.StatusRequestEntityTooLarge {
+		t.Errorf("oversized discard body = %d, want 413", code)
+	}
+	if code := call(t, h, "DELETE", Prefix+"/entries/missing/draft", token(d.UpdatedAt), nil); code != http.StatusNotFound {
+		t.Errorf("discard for a missing entry = %d, want 404", code)
 	}
 }

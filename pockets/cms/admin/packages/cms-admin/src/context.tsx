@@ -13,6 +13,8 @@ export interface AdminContextValue {
   name: string;
   /** The host's login page, for the sign-in link a 401 on an action shows. */
   loginUrl: string | undefined;
+  /** Where the entry preview lives: {previewBase}/{id}. Used when the schema's preview capability is on. */
+  previewBase: string;
   /** Leaves a notice for the next screen to show; null clears it. */
   setNotice(message: string | null): void;
   notice: string | null;

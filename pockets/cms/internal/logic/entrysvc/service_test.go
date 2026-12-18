@@ -255,7 +255,7 @@ func TestService_PublishUnpublish(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	pub, err := svc.Publish(ctx, e.ID)
+	pub, err := publishPending(ctx, svc, e.ID)
 	if err != nil || pub.Status != content.StatusPublished || pub.PublishedAt == nil {
 		t.Fatalf("publish: %v %+v", err, pub)
 	}
@@ -388,7 +388,7 @@ func TestService_Emits(t *testing.T) {
 	}
 	assertContentEvent(t, rb.last(), "content.updated", e.ID)
 
-	if _, err := svc.Publish(ctx, e.ID); err != nil {
+	if _, err := publishPending(ctx, svc, e.ID); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
 	assertContentEvent(t, rb.last(), "content.published", e.ID)

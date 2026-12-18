@@ -101,7 +101,13 @@ export function createClient(options: ClientOptions = {}) {
       create: (input: EntryInput & { type: string }) => call<Entry>("POST", "/entries", input),
       update: (entryId: string, input: EntryInput) => call<Entry>("PUT", `/entries/${id(entryId)}`, input),
       remove: (entryId: string) => call<void>("DELETE", `/entries/${id(entryId)}`),
-      publish: (entryId: string) => call<Entry>("POST", `/entries/${id(entryId)}/publish`),
+      /**
+       * Publishes the entry. With a working copy, expected is the draft token
+       * the editor holds (Draft.updated_at; omit it when there is no draft):
+       * a draft saved elsewhere since rejects with a 409, code "stale".
+       */
+      publish: (entryId: string, expected?: string) =>
+        call<Entry>("POST", `/entries/${id(entryId)}/publish`, tokenBody(expected)),
       unpublish: (entryId: string) => call<Entry>("POST", `/entries/${id(entryId)}/unpublish`),
     },
 
@@ -119,8 +125,18 @@ export function createClient(options: ClientOptions = {}) {
           throw e;
         }
       },
-      save: (entryId: string, input: EntryInput) => call<Draft>("PUT", `/entries/${id(entryId)}/draft`, input),
-      discard: (entryId: string) => call<void>("DELETE", `/entries/${id(entryId)}/draft`),
+      /**
+       * Saves the working copy while the stored draft still has the token
+       * expected (Draft.updated_at; omit it when there is no draft yet). A
+       * draft saved elsewhere since rejects with a 409, code "stale", whose
+       * currentUpdatedAt is the stored token. Resolves to the draft as stored:
+       * its updated_at is the next token.
+       */
+      save: (entryId: string, input: EntryInput, expected?: string) =>
+        call<Draft>("PUT", `/entries/${id(entryId)}/draft`, expected ? { ...input, expected_updated_at: expected } : input),
+      /** Deletes the working copy while it still has the token expected; stale as save. */
+      discard: (entryId: string, expected?: string) =>
+        call<void>("DELETE", `/entries/${id(entryId)}/draft`, tokenBody(expected)),
     },
 
     singletons: {
@@ -164,6 +180,11 @@ export function createClient(options: ClientOptions = {}) {
       list: () => get<Items<Inquiry>>("/inquiries"),
     },
   };
+}
+
+/** The body of a conditional publish or discard: none without a token. */
+function tokenBody(expected: string | undefined): { expected_updated_at: string } | undefined {
+  return expected ? { expected_updated_at: expected } : undefined;
 }
 
 function search(params: object): string {

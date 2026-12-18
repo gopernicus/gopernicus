@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/content"
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/media"
@@ -80,7 +81,7 @@ type fakeEntrySvc struct {
 	getSlugFn   func(ctx context.Context, typ, slug string) (content.Entry, error)
 	createFn    func(ctx context.Context, typeSlug string, in entrysvc.Input) (content.Entry, error)
 	editFn      func(ctx context.Context, id string, in entrysvc.Input) (content.Entry, error)
-	publishFn   func(ctx context.Context, id string) (content.Entry, error)
+	publishFn   func(ctx context.Context, id string, expected time.Time) (content.Entry, error)
 	unpublishFn func(ctx context.Context, id string) (content.Entry, error)
 	deleteFn    func(ctx context.Context, id string) error
 	setTermsFn  func(ctx context.Context, entryID string, termIDs []string) error
@@ -144,9 +145,9 @@ func (f *fakeEntrySvc) ListByTerm(ctx context.Context, termID string, q content.
 	}
 	return list.Page[content.Entry]{}, nil
 }
-func (f *fakeEntrySvc) Publish(ctx context.Context, id string) (content.Entry, error) {
+func (f *fakeEntrySvc) PublishIfUnchanged(ctx context.Context, id string, expected time.Time) (content.Entry, error) {
 	if f.publishFn != nil {
-		return f.publishFn(ctx, id)
+		return f.publishFn(ctx, id, expected)
 	}
 	return content.Entry{}, nil
 }

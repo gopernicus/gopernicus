@@ -59,11 +59,18 @@ func (s *Service) SetWorkingCopy(drafts content.DraftRepository, revisions conte
 // HasWorkingCopy reports whether drafts and revisions are wired.
 func (s *Service) HasWorkingCopy() bool { return s.drafts != nil }
 
-// SaveDraft creates or replaces the entry's draft. It is the autosave path,
-// so it checks only what a half-finished edit can already get right: the
-// entry exists, the body is a valid document, and every field is declared by
-// the type. Required fields, references and templates are checked on publish.
-func (s *Service) SaveDraft(ctx context.Context, id string, in Input, termIDs []string) (Draft, error) {
+// SaveDraft creates or replaces the entry's draft while it still carries the
+// token expected (its UpdatedAt, or zero when the editor saw no draft), and
+// otherwise returns *sdk.StaleError with the current token, so one tab never
+// overwrites another's autosave. It is the autosave path, so it checks only
+// what a half-finished edit can already get right: the entry exists, the body
+// is a valid document, and every field is declared by the type. Required
+// fields, references and templates are checked on publish.
+//
+// The new token is the clock at microsecond precision (pgx stores no finer),
+// moved past expected when the clock has not: two saves in one tick still
+// change it.
+func (s *Service) SaveDraft(ctx context.Context, id string, in Input, termIDs []string, expected time.Time) (Draft, error) {
 	if s.drafts == nil {
 		return Draft{}, ErrNoWorkingCopy
 	}
@@ -98,7 +105,11 @@ func (s *Service) SaveDraft(ctx context.Context, id string, in Input, termIDs []
 	if err != nil {
 		return Draft{}, err
 	}
-	d, err := s.drafts.PutDraft(ctx, content.Draft{EntryID: id, Snapshot: string(raw), UpdatedAt: s.clock().UTC()})
+	now := s.clock().UTC().Truncate(time.Microsecond)
+	if floor := expected.UTC().Truncate(time.Microsecond).Add(time.Microsecond); !expected.IsZero() && now.Before(floor) {
+		now = floor
+	}
+	d, err := s.drafts.PutDraft(ctx, content.Draft{EntryID: id, Snapshot: string(raw), UpdatedAt: now}, expected)
 	if err != nil {
 		return Draft{}, err
 	}
@@ -117,13 +128,19 @@ func (s *Service) GetDraft(ctx context.Context, id string) (Draft, error) {
 	return decodeDraft(d)
 }
 
-// DiscardDraft deletes the entry's draft, or returns sdk.ErrNotFound when it
-// has none. The entry is unchanged.
-func (s *Service) DiscardDraft(ctx context.Context, id string) error {
+// DiscardDraft deletes the entry's draft while it still carries the token
+// expected, and otherwise returns *sdk.StaleError with the current token.
+// With expected zero and no draft it returns sdk.ErrNotFound. The entry is
+// unchanged.
+func (s *Service) DiscardDraft(ctx context.Context, id string, expected time.Time) error {
 	if s.drafts == nil {
 		return ErrNoWorkingCopy
 	}
-	return s.drafts.DeleteDraft(ctx, id)
+	// A missing entry is not found, never a stale token.
+	if _, err := s.entries.Get(ctx, id); err != nil {
+		return err
+	}
+	return s.drafts.DeleteDraft(ctx, id, expected)
 }
 
 // WorkingCopy returns the entry as an editor sees it: its draft applied when
@@ -163,7 +180,17 @@ func (s *Service) WorkingCopy(ctx context.Context, id string) (content.Entry, er
 // publishDraft applies d to its entry with full validation and the published
 // status (one row write), sets its terms, appends a revision, and deletes the
 // draft. There is no transaction across those writes; each is safe to repeat,
-// so on a failure the draft stays and publishing again finishes the job.
+// so on a failure the draft stays and publishing again finishes the job. The
+// delete is conditional on d's token: an autosave that lands mid-publish
+// keeps its newer draft pending instead of being lost.
+//
+// Two windows remain, both narrow and both accepted without a transaction:
+//   - A discard that lands between PublishIfUnchanged's read of d and the
+//     entry write here still publishes d: the discard deleted the draft, but
+//     its content goes live anyway.
+//   - Two publishes holding the same token can both pass the check and both
+//     apply d. The result is the same content written twice (two revisions),
+//     not a lost edit.
 func (s *Service) publishDraft(ctx context.Context, d content.Draft) (content.Entry, error) {
 	dec, err := decodeDraft(d)
 	if err != nil {
@@ -181,7 +208,8 @@ func (s *Service) publishDraft(ctx context.Context, d content.Draft) (content.En
 	if err := s.appendRevision(ctx, updated, dec.TermIDs); err != nil {
 		return content.Entry{}, err
 	}
-	if err := s.drafts.DeleteDraft(ctx, d.EntryID); err != nil && !errors.Is(err, sdk.ErrNotFound) {
+	var stale *sdk.StaleError
+	if err := s.drafts.DeleteDraft(ctx, d.EntryID, d.UpdatedAt); err != nil && !errors.As(err, &stale) {
 		return content.Entry{}, err
 	}
 	updated.TermIDs = dec.TermIDs

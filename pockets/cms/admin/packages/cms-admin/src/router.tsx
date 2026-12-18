@@ -2,7 +2,9 @@
 // API is not Baseline Widely available). It tracks the path relative to the
 // admin's base, follows back and forward through popstate, and takes over
 // clicks on same-origin links into the app. A screen with unsaved changes
-// registers a leave guard, asked before any in-app navigation.
+// registers a leave guard, asked before any in-app navigation. A screen that
+// can save on its own (autosave) also registers a settle step, which in-app
+// navigation awaits first: it asks only when settling could not save.
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { absolutePath, appPath } from "./routes.ts";
@@ -13,6 +15,15 @@ export interface NavigateOptions {
   /** Skip the leave guard (the screen already settled its changes). */
   force?: boolean;
 }
+
+/**
+ * What a settle step found: nothing is lost ("leave"), edits could not be
+ * saved and leaving loses them ("ask"), or the screen showed why it must not
+ * be left yet ("stay").
+ */
+export type Settled = "leave" | "ask" | "stay";
+
+const defaultLeaveMessage = "You have unsaved changes. Leave and lose them?";
 
 export interface RouterValue {
   /** The current path, relative to the base ("/" at the admin's home). */
@@ -25,6 +36,11 @@ export interface RouterValue {
   onClick(e: MouseEvent<HTMLElement>): void;
   /** Sets the question asked before leaving, or null when leaving is free. */
   setLeaveGuard(message: string | null): void;
+  /**
+   * Sets the step in-app navigation awaits before leaving, or null. Back,
+   * forward, reload and close cannot wait; they ask the leave guard alone.
+   */
+  setLeaveSettle(settle: (() => Promise<Settled>) | null): void;
   /** True once, after an in-app navigation, until a screen title takes focus. */
   takeFocus(): boolean;
 }
@@ -35,13 +51,33 @@ export function RouterProvider({ base, children }: { base: string; children: Rea
   const current = () => appPath(base, window.location.pathname) ?? "/";
   const [path, setPath] = useState(current);
   const guard = useRef<string | null>(null);
+  const settleStep = useRef<(() => Promise<Settled>) | null>(null);
+  /** Bumped by each navigation, so only the latest one waiting on a settle step goes. */
+  const attempt = useRef(0);
   const focusPending = useRef(false);
   const shown = useRef(window.location.href);
 
   const allowed = () => guard.current === null || window.confirm(guard.current);
 
   const navigate = useCallback((to: string, options: NavigateOptions = {}) => {
+    const n = ++attempt.current;
+    const settle = settleStep.current;
+    if (!options.force && settle) {
+      void settle().then((s) => {
+        if (n !== attempt.current || s === "stay") return;
+        if (s === "ask" && !window.confirm(guard.current ?? defaultLeaveMessage)) return;
+        go(to, options);
+      }, () => {
+        if (n === attempt.current && window.confirm(guard.current ?? defaultLeaveMessage)) go(to, options);
+      });
+      return;
+    }
     if (!options.force && !allowed()) return;
+    go(to, options);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [base]);
+
+  const go = (to: string, options: NavigateOptions) => {
     const url = absolutePath(base, to);
     if (options.replace) window.history.replaceState(null, "", url);
     else window.history.pushState(null, "", url);
@@ -49,8 +85,7 @@ export function RouterProvider({ base, children }: { base: string; children: Rea
     focusPending.current = true;
     if (!options.replace) window.scrollTo(0, 0);
     setPath(current());
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [base]);
+  };
 
   useEffect(() => {
     const onPop = () => {
@@ -100,6 +135,7 @@ export function RouterProvider({ base, children }: { base: string; children: Rea
       navigate(to + url.search);
     },
     setLeaveGuard(message) { guard.current = message; },
+    setLeaveSettle(settle) { settleStep.current = settle; },
     takeFocus() {
       const p = focusPending.current;
       focusPending.current = false;
@@ -117,11 +153,21 @@ export function useRouter(): RouterValue {
   return v;
 }
 
-/** While dirty, asks before leaving the screen: in-app navigation, back/forward, reload and close. */
-export function useLeaveGuard(dirty: boolean, message = "You have unsaved changes. Leave and lose them?") {
-  const { setLeaveGuard } = useRouter();
+/**
+ * While dirty, asks before leaving the screen: in-app navigation,
+ * back/forward, reload and close. settle, when given, runs before any in-app
+ * navigation (whether or not dirty), which goes ahead on "leave", asks on
+ * "ask" and stays on "stay". Keep settle's identity stable.
+ */
+export function useLeaveGuard(dirty: boolean, message = defaultLeaveMessage, settle?: () => Promise<Settled>) {
+  const { setLeaveGuard, setLeaveSettle } = useRouter();
   useEffect(() => {
     setLeaveGuard(dirty ? message : null);
     return () => setLeaveGuard(null);
   }, [dirty, message, setLeaveGuard]);
+  useEffect(() => {
+    if (!settle) return;
+    setLeaveSettle(settle);
+    return () => setLeaveSettle(null);
+  }, [settle, setLeaveSettle]);
 }

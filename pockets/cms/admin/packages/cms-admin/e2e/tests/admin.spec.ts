@@ -35,6 +35,15 @@ async function expectNoCspViolations(page: Page) {
 }
 
 const heading = (page: Page, name: string | RegExp) => page.getByRole("heading", { level: 1, name });
+/** The autosave status after a save: "Saved 10:42 AM", or "Draft saved 10:42 AM" on a live entry. */
+const SAVED = /^(Draft saved|Saved) \d/;
+
+/** Counts the PUTs to an entry's draft that reach the network. */
+function countDraftPuts(page: Page, entryId: string): { readonly n: number } {
+  const c = { n: 0 };
+  page.on("request", (r) => { if (r.method() === "PUT" && r.url().endsWith(`${API}/entries/${entryId}/draft`)) c.n++; });
+  return c;
+}
 
 test("list, create, edit every kind, save, publish, field error, delete", async ({ page }, info) => {
   const run = unique(info);
@@ -122,9 +131,9 @@ test("list, create, edit every kind, save, publish, field error, delete", async 
   await layout.getByRole("button", { name: "Add Callout block" }).click();
   await layout.getByRole("group", { name: "Content" }).getByLabel("Title").fill("Nested callout");
 
-  await expect(page.getByTestId("editor-state")).toHaveText("Unsaved changes");
-  await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(page.getByTestId("editor-state")).toHaveText("Saved as a draft. Publish to put it on the site.");
+  // Autosave writes the working copy; there is no Save button.
+  await expect(page.getByRole("button", { name: "Save", exact: true })).toHaveCount(0);
+  await expect(page.getByTestId("editor-state")).toHaveText(SAVED);
 
   // A reload shows the saved working copy.
   await page.reload();
@@ -148,7 +157,7 @@ test("list, create, edit every kind, save, publish, field error, delete", async 
   await expect(page.getByRole("group", { name: "Tags" }).getByLabel(`Tagged ${run}`)).toBeChecked();
   // Never published: the draft is the whole entry, so there is no "not live" note.
   await expect(page.getByText("Draft changes are saved but not live.")).toHaveCount(0);
-  await expect(page.getByTestId("editor-state")).toHaveText("");
+  await expect(page.getByTestId("editor-state")).toHaveText("Changes save automatically as a draft.");
 
   // Publish, then the public page shows it.
   const slug = await page.locator("#gp-entry-slug").inputValue();
@@ -281,9 +290,7 @@ test("keyboard only: create, save, publish and delete an article", async ({ page
 
   await tabTo(page.locator("#gp-entry-excerpt"));
   await page.keyboard.type("Typed without a mouse.");
-  await tabTo(page.getByRole("button", { name: "Save", exact: true }));
-  await page.keyboard.press("Enter");
-  await expect(page.getByTestId("editor-state")).toHaveText("Saved as a draft. Publish to put it on the site.");
+  await expect(page.getByTestId("editor-state")).toHaveText(SAVED);
   await tabTo(page.getByRole("button", { name: "Publish", exact: true }));
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("editor-state")).toHaveText(/^Published at /);
@@ -300,36 +307,47 @@ test("keyboard only: create, save, publish and delete an article", async ({ page
   await expectNoCspViolations(page);
 });
 
-test("unsaved changes are guarded, and unknown paths are Not found", async ({ page }, info) => {
+test("edits autosave can't save are guarded, and unknown paths are Not found", async ({ page }, info) => {
   const guarded = `Guarded ${unique(info)}`;
   const entry = await apiPost<{ id: string }>(page, "/entries", { type: "page", title: guarded });
+  // Autosave fails, so the edits are at risk and leaving asks first.
+  await page.route(`**${API}/entries/${entry.id}/draft`, (route) => route.request().method() === "PUT"
+    ? route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ message: "unavailable" }) })
+    : route.fallback());
   await open(page, `/page/${entry.id}`);
   await expect(page.getByRole("button", { name: "Choose parent" })).toBeVisible();
   await expect(page.getByLabel("Menu order")).toHaveValue("0");
   await page.locator("#gp-entry-title").fill("Changed");
   await expect(page.getByTestId("editor-state")).toHaveText("Unsaved changes");
+  await expect(page.getByTestId("editor-state")).toHaveText("Couldn't save — retrying");
 
-  // Leaving through an in-app link asks first; dismissing stays.
-  page.once("dialog", (d) => void d.dismiss());
+  // Leaving through an in-app link tries the save once more, then asks
+  // because it failed; dismissing stays.
+  let asked = page.waitForEvent("dialog");
   await page.getByRole("navigation", { name: "Content" }).getByRole("link", { name: "Articles" }).click();
+  await (await asked).dismiss();
   await expect(page).toHaveURL(new RegExp(`/studio/page/${entry.id}$`));
   await expect(page.locator("#gp-entry-title")).toHaveValue("Changed");
-  page.once("dialog", (d) => void d.accept());
+  asked = page.waitForEvent("dialog");
   await page.getByRole("navigation", { name: "Content" }).getByRole("link", { name: "Articles" }).click();
+  await (await asked).accept();
   await expect(heading(page, "Articles")).toBeVisible();
+  // The last save on the way out failed too, and the list says so.
+  await expect(page.locator(".gp-admin__notice")).toHaveText("Your last changes to “Changed” weren't saved. Open it to review.");
 
   // Back asks too: dismissing keeps the editor, its edits and its URL.
   await open(page, "/page");
   await page.getByRole("link", { name: guarded, exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/studio/page/${entry.id}$`));
   await page.locator("#gp-entry-title").fill("Changed again");
-  const asked: string[] = [];
-  page.once("dialog", (d) => { asked.push(d.type()); void d.dismiss(); });
+  await expect(page.getByTestId("editor-state")).toHaveText("Couldn't save — retrying");
+  const types: string[] = [];
+  page.once("dialog", (d) => { types.push(d.type()); void d.dismiss(); });
   await page.goBack();
-  await expect.poll(() => asked).toEqual(["confirm"]);
+  await expect.poll(() => types).toEqual(["confirm"]);
   await expect(page).toHaveURL(new RegExp(`/studio/page/${entry.id}$`));
   await expect(page.locator("#gp-entry-title")).toHaveValue("Changed again");
-  await expect(page.getByTestId("editor-state")).toHaveText("Unsaved changes");
+  await expect(page.getByTestId("editor-state")).toHaveText("Couldn't save — retrying");
   page.once("dialog", (d) => void d.accept());
   await page.goBack();
   await expect(heading(page, "Pages")).toBeVisible();
@@ -343,7 +361,7 @@ test("unsaved changes are guarded, and unknown paths are Not found", async ({ pa
   await expectNoCspViolations(page);
 });
 
-test("a 401 on Save keeps the edits and offers sign-in in a new tab", async ({ page }, info) => {
+test("a 401 on autosave keeps the edits, offers sign-in in a new tab, and retries", async ({ page }, info) => {
   const title = `Session ${unique(info)}`;
   const entry = await apiPost<{ id: string }>(page, "/entries", { type: "article", title });
   await open(page, `/article/${entry.id}`);
@@ -354,7 +372,6 @@ test("a 401 on Save keeps the edits and offers sign-in in a new tab", async ({ p
     : route.fallback());
 
   await page.locator("#gp-entry-excerpt").fill("Kept through a lapsed session.");
-  await page.getByRole("button", { name: "Save", exact: true }).click();
   const alert = page.locator(".gp-editor__form-error");
   await expect(alert).toContainText("Your session ended. Sign in again in a new tab, then retry.");
   const signIn = alert.getByRole("link", { name: "Sign in (opens a new tab)" });
@@ -364,15 +381,307 @@ test("a 401 on Save keeps the edits and offers sign-in in a new tab", async ({ p
   // Still on the editor, edits intact and still guarded.
   await expect(heading(page, title)).toBeVisible();
   await expect(page.locator("#gp-entry-excerpt")).toHaveValue("Kept through a lapsed session.");
-  await expect(page.getByTestId("editor-state")).toHaveText("Unsaved changes");
+  await expect(page.getByTestId("editor-state")).toHaveText("Couldn't save — retrying");
   await expectAxeClean(page);
 
-  // Signed in again elsewhere: the retry saves.
+  // Signed in again elsewhere: a retry (backing off from 2 s) saves.
   await page.unroute(draft);
-  await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(page.getByTestId("editor-state")).toHaveText("Saved as a draft. Publish to put it on the site.");
+  await expect(page.getByTestId("editor-state")).toHaveText(SAVED, { timeout: 20_000 });
   await expect(alert).toHaveCount(0);
   const stored = await (await page.request.get(`${API}/entries/${entry.id}/draft`)).json();
   expect(stored.excerpt).toBe("Kept through a lapsed session.");
+  await expectNoCspViolations(page);
+});
+
+test("autosave: the draft survives a reload, the preview shows it, and leaving saves", async ({ page }, info) => {
+  const title = `Autosaved ${unique(info)}`;
+  const entry = await apiPost<{ id: string; slug: string }>(page, "/entries", { type: "article", title, status: "published" });
+  await open(page, `/article/${entry.id}`);
+  await expect(heading(page, title)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Save", exact: true })).toHaveCount(0);
+
+  // Edit, wait for the autosave, reload: the draft is there.
+  const draftTitle = `${title} (draft)`;
+  await expect(page.getByTestId("editor-state")).toHaveText("Live and up to date");
+  await expect(page.getByRole("button", { name: /^Publish/ })).toHaveCount(0);
+  await page.locator("#gp-entry-title").fill(draftTitle);
+  await expect(page.getByTestId("editor-state")).toHaveText("Unsaved changes");
+  await expect(page.getByTestId("editor-state")).toHaveText(/^Draft saved \d/);
+  await expect(page.getByText("Draft changes are saved but not live.")).toBeVisible();
+  await page.reload();
+  await expect(page.locator("#gp-entry-title")).toHaveValue(draftTitle);
+  await expect(page.getByRole("button", { name: "Publish changes" })).toBeVisible();
+  const live = await (await page.request.get(`${API}/entries/${entry.id}`)).json();
+  expect(live.title).toBe(title);
+  expect(live.has_draft).toBe(true);
+
+  // The preview pane shows the draft, and reloads after the next autosave.
+  await page.getByRole("button", { name: "Preview", exact: true }).click();
+  await expect(page.locator(".gp-editor__side").getByRole("button", { name: "Preview", exact: true })).toHaveAttribute("aria-expanded", "true");
+  const frame = page.frameLocator(".gp-preview__frame");
+  await expect(frame.getByRole("heading", { level: 1, name: draftTitle })).toBeVisible();
+  await expectAxeClean(page);
+  const retitled = `${title} (draft 2)`;
+  await page.locator("#gp-entry-title").fill(retitled);
+  await expect(page.getByTestId("editor-state")).toHaveText(SAVED);
+  await expect(frame.getByRole("heading", { level: 1, name: retitled })).toBeVisible();
+  // The public page still shows the live title.
+  const pub = await page.request.get(`/articles/${entry.slug}`);
+  expect(await pub.text()).toContain(title);
+  expect(await pub.text()).not.toContain("(draft");
+
+  // Leaving the screen saves a pending edit without asking.
+  let asked = false;
+  page.once("dialog", (d) => { asked = true; void d.dismiss(); });
+  await page.locator("#gp-entry-excerpt").fill("Saved on the way out.");
+  await page.getByRole("navigation", { name: "Content" }).getByRole("link", { name: "Articles" }).click();
+  await expect(heading(page, "Articles")).toBeVisible();
+  expect(asked).toBe(false);
+  await expect.poll(async () => (await (await page.request.get(`${API}/entries/${entry.id}/draft`)).json()).excerpt).toBe("Saved on the way out.");
+  await expectNoCspViolations(page);
+});
+
+test("a save from another tab opens the stale dialog, which shows this tab's values and loads the latest", async ({ page, browser }, info) => {
+  const title = `Contended ${unique(info)}`;
+  const entry = await apiPost<{ id: string }>(page, "/entries", { type: "article", title, status: "published" });
+  await open(page, `/article/${entry.id}`);
+  await expect(heading(page, title)).toBeVisible();
+
+  // Another tab (its own browser context) opens the entry and autosaves.
+  const other = await browser.newContext({ baseURL: info.project.use.baseURL ?? "" });
+  const tab2 = await other.newPage();
+  await tab2.goto(`/studio/article/${entry.id}`);
+  await tab2.locator("#gp-entry-title").fill(`${title} from tab 2`);
+  await tab2.locator("#gp-entry-body").click();
+  await tab2.keyboard.type("Body from tab 2.");
+  await expect(tab2.getByTestId("editor-state")).toHaveText(SAVED);
+
+  // This tab's autosave now loses: nothing is overwritten.
+  await page.locator("#gp-entry-excerpt").fill("Written in tab 1.");
+  const dialog = page.getByRole("dialog", { name: "This article changed in another tab or by another editor." });
+  await expect(dialog).toBeVisible();
+  const kept = dialog.getByRole("textbox", { name: "Excerpt" });
+  await expect(kept).toHaveValue("Written in tab 1.");
+  await expect(kept).toHaveAttribute("readonly", "");
+  await expect(kept).toBeFocused();
+  await expect(dialog.getByRole("button")).toHaveText(["Load the latest"]);
+  await expect(page.getByTestId("editor-state")).toHaveText("Not saved: this article changed elsewhere.");
+  await expectAxeClean(page);
+  const stored = await (await page.request.get(`${API}/entries/${entry.id}/draft`)).json();
+  expect(stored.title).toBe(`${title} from tab 2`);
+  expect(stored.excerpt).toBe("");
+
+  // Load the latest: tab 2's draft, and autosave works again on its token.
+  await dialog.getByRole("button", { name: "Load the latest" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.locator("#gp-entry-title")).toHaveValue(`${title} from tab 2`);
+  await expect(page.locator("#gp-entry-body")).toContainText("Body from tab 2.");
+  await expect(page.locator("#gp-entry-excerpt")).toHaveValue("");
+  await expect(page.getByTestId("editor-state")).toHaveText("Loaded the latest version.");
+  await page.locator("#gp-entry-excerpt").fill("Written in tab 1, again.");
+  await expect(page.getByTestId("editor-state")).toHaveText(SAVED);
+  await expect.poll(async () => (await (await page.request.get(`${API}/entries/${entry.id}/draft`)).json()).excerpt).toBe("Written in tab 1, again.");
+
+  // Esc dismisses the dialog but the editor stays stale, with the way back in place.
+  await tab2.reload();
+  await tab2.locator("#gp-entry-excerpt").fill("Tab 2 again.");
+  await expect(tab2.getByTestId("editor-state")).toHaveText(SAVED);
+  await page.locator("#gp-entry-body").click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" Tab 1 body.");
+  await page.locator("#gp-entry-excerpt").fill("Tab 1 loses again.");
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  const banner = page.locator(".gp-editor__stale");
+  await expect(banner).toContainText("This tab's changes aren't being saved.");
+  // Publishing a stale tab would publish a draft it has not seen: it says so instead.
+  const publish = page.getByRole("button", { name: "Publish changes" });
+  await expect(publish).toHaveAttribute("aria-disabled", "true");
+  await publish.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("status").filter({ hasText: "Load the latest first." })).toHaveCount(1);
+  await expect(page.getByTestId("editor-state")).toHaveText("Not saved: this article changed elsewhere.");
+  await banner.getByRole("button", { name: "Show this tab's changes" }).click();
+  await expect(dialog.getByRole("textbox", { name: "Excerpt" })).toHaveValue("Tab 1 loses again.");
+  // A rich-text body shows as its plain text, never the document's JSON.
+  await expect(dialog.getByRole("textbox", { name: "Body" })).toHaveValue(/Tab 1 body\.$/);
+  await expect(dialog.getByRole("textbox", { name: "Body" })).not.toHaveValue(/"type"/);
+  await dialog.getByRole("button", { name: "Load the latest" }).click();
+  await expect(page.locator("#gp-entry-excerpt")).toHaveValue("Tab 2 again.");
+  await other.close();
+  await expectNoCspViolations(page);
+});
+
+test("Discard changes deletes the draft and shows the live entry", async ({ page }, info) => {
+  const title = `Discarded ${unique(info)}`;
+  const entry = await apiPost<{ id: string }>(page, "/entries", { type: "article", title, status: "published" });
+  await open(page, `/article/${entry.id}`);
+  await expect(heading(page, title)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Discard changes" })).toHaveCount(0);
+
+  await page.locator("#gp-entry-title").fill(`${title} (abandoned)`);
+  await page.locator("#gp-entry-body").click();
+  await page.keyboard.type("Abandoned words.");
+  await expect(page.getByTestId("editor-state")).toHaveText(SAVED);
+  await page.getByRole("button", { name: "Discard changes" }).click();
+  const confirm = page.getByRole("dialog", { name: "Discard the draft changes?" });
+  await expect(confirm.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await expectAxeClean(page);
+  await confirm.getByRole("button", { name: "Discard changes" }).click();
+  await expect(confirm).toBeHidden();
+  await expect(page.locator("#gp-entry-title")).toHaveValue(title);
+  await expect(page.locator("#gp-entry-body")).not.toContainText("Abandoned words.");
+  await expect(page.getByTestId("editor-state")).toHaveText("Discarded the draft. The editor shows the live article.");
+  await expect(page.getByRole("button", { name: "Discard changes" })).toHaveCount(0);
+  expect((await page.request.get(`${API}/entries/${entry.id}/draft`)).status()).toBe(404);
+  const live = await (await page.request.get(`${API}/entries/${entry.id}`)).json();
+  expect(live.title).toBe(title);
+  expect(live.has_draft).toBe(false);
+
+  // The token is back to zero: the next edit starts a new draft.
+  await page.locator("#gp-entry-excerpt").fill("A fresh draft.");
+  await expect(page.getByTestId("editor-state")).toHaveText(SAVED);
+  expect((await (await page.request.get(`${API}/entries/${entry.id}/draft`)).json()).excerpt).toBe("A fresh draft.");
+  await expectNoCspViolations(page);
+});
+
+test("a refused autosave is sent once, shows the field error and leaves focus where the editor types", async ({ page }, info) => {
+  const title = `Refused ${unique(info)}`;
+  const entry = await apiPost<{ id: string }>(page, "/entries", { type: "article", title });
+  await page.route(`**${API}/entries/${entry.id}/draft`, (route) => route.request().method() === "PUT"
+    ? route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({
+        message: "validation failed", code: "validation_failed", fields: [{ field: "title", message: "Title is too long." }] }) })
+    : route.fallback());
+  const puts = countDraftPuts(page, entry.id);
+  await open(page, `/article/${entry.id}`);
+  await expect(heading(page, title)).toBeVisible();
+  await expect(page.getByTestId("editor-state")).toHaveText("Changes save automatically as a draft.");
+
+  const excerpt = page.locator("#gp-entry-excerpt");
+  await excerpt.fill("Typing here.");
+  await expect(page.getByTestId("editor-state")).toHaveText("Couldn't save: fix the highlighted field.");
+  await expect(page.locator("#gp-entry-title")).toHaveAttribute("aria-invalid", "true");
+  await expect(excerpt).toBeFocused();
+  await page.waitForTimeout(7_000);
+  expect(puts.n).toBe(1);
+  await expect(excerpt).toBeFocused();
+
+  // The next edit tries again (once).
+  await excerpt.press("End");
+  await excerpt.pressSequentially("!");
+  await expect.poll(() => puts.n).toBe(2);
+  await expect(excerpt).toBeFocused();
+  await expectNoCspViolations(page);
+});
+
+test("a failing autosave backs off: a few PUTs over 20 seconds, not one every 2", async ({ page }, info) => {
+  const entry = await apiPost<{ id: string }>(page, "/entries", { type: "article", title: `Backoff ${unique(info)}` });
+  await page.route(`**${API}/entries/${entry.id}/draft`, (route) => route.request().method() === "PUT"
+    ? route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ message: "unavailable" }) })
+    : route.fallback());
+  const puts = countDraftPuts(page, entry.id);
+  await open(page, `/article/${entry.id}`);
+  await page.locator("#gp-entry-excerpt").fill("Never lands.");
+  await expect(page.getByTestId("editor-state")).toHaveText("Couldn't save — retrying");
+  await page.waitForTimeout(20_000);
+  // Saves at about 2 s, then retries 2, 4 and 8 s apart.
+  expect(puts.n).toBeGreaterThanOrEqual(3);
+  expect(puts.n).toBeLessThanOrEqual(4);
+});
+
+test("an edit made while a save is in flight gets its own save; both land in the draft", async ({ page }, info) => {
+  const entry = await apiPost<{ id: string }>(page, "/entries", { type: "article", title: `Overlap ${unique(info)}` });
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  let first = true;
+  await page.route(`**${API}/entries/${entry.id}/draft`, async (route) => {
+    if (route.request().method() === "PUT" && first) {
+      first = false;
+      await held;
+    }
+    await route.fallback();
+  });
+  await open(page, `/article/${entry.id}`);
+  const state = page.getByTestId("editor-state");
+  await page.locator("#gp-entry-title").fill("First edit");
+  await expect(state).toHaveText("Saving…");
+  await page.locator("#gp-entry-excerpt").fill("Second edit");
+  await page.waitForTimeout(3_000);
+  await expect(state).toHaveText("Saving…");
+  release();
+  // The first save lands, but the second edit is not saved yet.
+  await expect(state).toHaveText("Unsaved changes");
+  await expect(state).toHaveText(SAVED);
+  const stored = await (await page.request.get(`${API}/entries/${entry.id}/draft`)).json();
+  expect(stored.title).toBe("First edit");
+  expect(stored.excerpt).toBe("Second edit");
+});
+
+test("an edit typed while Publish is in flight is not stale: it becomes a new draft", async ({ page }, info) => {
+  const title = `Racing publish ${unique(info)}`;
+  const entry = await apiPost<{ id: string }>(page, "/entries", { type: "article", title });
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  await page.route(`**${API}/entries/${entry.id}/publish`, async (route) => {
+    await held;
+    await route.fallback();
+  });
+  await open(page, `/article/${entry.id}`);
+  const state = page.getByTestId("editor-state");
+  await page.locator("#gp-entry-title").fill(`${title} v2`);
+  await page.getByRole("button", { name: "Publish", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Publish", exact: true })).toHaveAttribute("aria-busy", "true");
+  await page.locator("#gp-entry-excerpt").fill("Typed during publish.");
+  await page.waitForTimeout(3_000);
+  release();
+  await expect.poll(async () => (await (await page.request.get(`${API}/entries/${entry.id}`)).json()).status).toBe("published");
+  await expect(state).toHaveText(/^Draft saved \d/);
+  await expect(page.getByText("Draft changes are saved but not live.")).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.locator(".gp-editor__stale")).toHaveCount(0);
+  const live = await (await page.request.get(`${API}/entries/${entry.id}`)).json();
+  expect(live.status).toBe("published");
+  expect(live.title).toBe(`${title} v2`);
+  expect(live.excerpt).toBe("");
+  const draft = await (await page.request.get(`${API}/entries/${entry.id}/draft`)).json();
+  expect(draft.excerpt).toBe("Typed during publish.");
+});
+
+test("a clean load sends no PUT, rich text included, and a live entry with no draft has nothing to publish", async ({ page }, info) => {
+  const title = `Clean ${unique(info)}`;
+  const body = { type: "doc", content: [
+    { type: "heading", attrs: { level: 2 }, content: [{ type: "text", text: "A heading" }] },
+    { type: "paragraph", content: [{ type: "text", text: "Some " }, { type: "text", marks: [{ type: "bold" }], text: "bold" }, { type: "text", text: " words." }] },
+  ] };
+  const entry = await apiPost<{ id: string }>(page, "/entries", { type: "article", title, status: "published", body });
+  const puts = countDraftPuts(page, entry.id);
+  await open(page, `/article/${entry.id}`);
+  await expect(page.locator("#gp-entry-body")).toContainText("Some bold words.");
+  await page.waitForTimeout(4_000);
+  expect(puts.n).toBe(0);
+  await expect(page.getByTestId("editor-state")).toHaveText("Live and up to date");
+  await expect(page.getByRole("button", { name: /^Publish/ })).toHaveCount(0);
+});
+
+test("at 1600 px the preview sits beside an editor that keeps its sidebar", async ({ page }, info) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  const title = `Wide ${unique(info)}`;
+  const entry = await apiPost<{ id: string }>(page, "/entries", { type: "article", title });
+  await open(page, `/article/${entry.id}`);
+  await expect(heading(page, title)).toBeVisible();
+  await page.getByRole("button", { name: "Preview", exact: true }).click();
+  const pane = page.locator("#gp-preview");
+  await expect(pane.getByRole("button", { name: "Hide preview" })).toBeVisible();
+  await expect(page.frameLocator(".gp-preview__frame").getByRole("heading", { level: 1, name: title })).toBeVisible();
+  const main = (await page.locator(".gp-editor__main").boundingBox())!;
+  const side = (await page.locator(".gp-editor__side").boundingBox())!;
+  const preview = (await pane.boundingBox())!;
+  expect(side.x).toBeGreaterThanOrEqual(main.x + main.width);
+  expect(preview.x).toBeGreaterThanOrEqual(side.x + side.width);
+  await expect(page.locator(".gp-preview__frame")).toHaveAttribute("sandbox", "allow-same-origin");
+  await expectAxeClean(page);
+  await pane.getByRole("button", { name: "Hide preview" }).click();
+  await expect(pane).toHaveCount(0);
   await expectNoCspViolations(page);
 });

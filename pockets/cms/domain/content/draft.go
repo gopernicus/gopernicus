@@ -31,12 +31,19 @@ type DraftRepository interface {
 	// GetDraft returns the entry's draft, or sdk.ErrNotFound when it has none.
 	GetDraft(ctx context.Context, entryID string) (Draft, error)
 
-	// PutDraft creates or replaces the entry's draft. The entry must exist.
-	PutDraft(ctx context.Context, d Draft) (Draft, error)
+	// PutDraft creates or replaces the entry's draft, but only while the
+	// stored draft still carries the token expected: its UpdatedAt, or the
+	// zero time for "no draft yet". Otherwise it writes nothing and returns
+	// *sdk.StaleError carrying the stored token (zero when there is no
+	// draft). Tokens compare with time.Time.Equal at the store's precision.
+	// The entry must exist. It returns the draft as stored.
+	PutDraft(ctx context.Context, d Draft, expected time.Time) (Draft, error)
 
-	// DeleteDraft removes the entry's draft, or returns sdk.ErrNotFound when it
-	// has none.
-	DeleteDraft(ctx context.Context, entryID string) error
+	// DeleteDraft removes the entry's draft while it still carries the token
+	// expected. A draft with another token is kept and *sdk.StaleError
+	// carries its token; expecting a draft that is gone is stale too (token
+	// zero). With expected zero and no draft it returns sdk.ErrNotFound.
+	DeleteDraft(ctx context.Context, entryID string, expected time.Time) error
 }
 
 // RevisionRepository persists published states. Revisions belong to their

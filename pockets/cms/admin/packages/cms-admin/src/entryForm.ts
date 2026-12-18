@@ -37,6 +37,13 @@ export const SPINE_LABELS: Readonly<Record<SpineField, string>> = {
 /** The prefix the server puts on a type's own fields. */
 const FIELDS_PREFIX = "fields.";
 
+/** One value this tab holds that the server does not, as text to copy. */
+export interface UnsavedValue {
+  key: string;
+  label: string;
+  value: string;
+}
+
 /** Field errors sorted by where they land. */
 export interface RoutedErrors {
   /** Messages for the spine inputs. */
@@ -87,6 +94,43 @@ export function inputFromForm(f: EntryForm, type: Pick<ContentType, "hierarchica
 export function sameForm(a: EntryForm, b: EntryForm): boolean {
   const norm = (f: EntryForm) => canonical({ ...f, term_ids: [...f.term_ids].sort() });
   return JSON.stringify(norm(a)) === JSON.stringify(norm(b));
+}
+
+/** The values the editor shows in plain controls (or not at all), which a save can replace in place. */
+const ADOPTABLE = ["title", "slug", "excerpt", "author", "template", "parent_id", "menu_order", "term_ids"] as const;
+
+/** What a save left: the form to show, the form the save stands for, and whether anything differs unseen. */
+export interface Adopted {
+  /** current with the server's value for each plain control the editor left alone since sending. */
+  form: EntryForm;
+  /** sent with the server's plain values: the form as the save left it. */
+  echo: EntryForm;
+  /**
+   * The server stored a body or field value that differs from what was sent.
+   * Those editors keep their own state, so they are not replaced in place;
+   * the editor says "Some values were adjusted when saved" instead of a bare
+   * "Saved".
+   */
+  adjusted: boolean;
+}
+
+/**
+ * Reconciles a save's response (saved) with what it sent. The server may
+ * normalize a value (a cleared slug comes back as the entry's slug): a plain
+ * control takes the stored value unless the editor changed it since sending,
+ * so the form never shows "Saved" over values the server does not have.
+ */
+export function adoptSaved(sent: EntryForm, saved: EntryForm, current: EntryForm): Adopted {
+  const same = (a: unknown, b: unknown) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+  const sorted = (f: EntryForm, k: (typeof ADOPTABLE)[number]) => (k === "term_ids" ? [...f.term_ids].sort() : f[k]);
+  const echo: EntryForm = { ...sent };
+  let form = current;
+  for (const k of ADOPTABLE) {
+    if (same(sorted(sent, k), sorted(saved, k))) continue;
+    (echo as unknown as Record<string, unknown>)[k] = saved[k];
+    if (same(sorted(current, k), sorted(sent, k))) form = { ...form, [k]: saved[k] };
+  }
+  return { form, echo, adjusted: !same(sent.body, saved.body) || !same(sent.fields, saved.fields) };
 }
 
 /**
@@ -151,6 +195,59 @@ export function sentence(label: string, message: string): string {
   if (m === "") return `${label} is not valid.`;
   if (/^[A-Z]/.test(m)) return /[.!?]$/.test(m) ? m : m + ".";
   return `${label} ${m}${/[.!?]$/.test(m) ? "" : "."}`;
+}
+
+/**
+ * The values form holds that differ from saved, labelled and as plain text, so
+ * the stale dialog can show them for copying: spine inputs first, then the
+ * type's fields in schema order. termName names a term ID.
+ */
+export function unsavedValues(
+  form: EntryForm,
+  saved: EntryForm,
+  type: Pick<ContentType, "fields">,
+  termName: (id: string) => string,
+): UnsavedValue[] {
+  const out: UnsavedValue[] = [];
+  const differs = (a: unknown, b: unknown) => JSON.stringify(canonical(a)) !== JSON.stringify(canonical(b));
+  for (const key of SPINE_FIELDS) {
+    if (!differs(form[key], saved[key])) continue;
+    const v = form[key];
+    out.push({ key, label: SPINE_LABELS[key], value: key === "body" ? docText(v) : String(v ?? "") });
+  }
+  if (differs([...form.term_ids].sort(), [...saved.term_ids].sort())) {
+    out.push({ key: "term_ids", label: "Categories and tags", value: form.term_ids.map(termName).join(", ") });
+  }
+  const keys = [...type.fields.map((f) => f.key), ...Object.keys(form.fields).filter((k) => !type.fields.some((f) => f.key === k))];
+  for (const key of keys) {
+    if (!differs(form.fields[key], saved.fields[key])) continue;
+    const v = form.fields[key];
+    const label = type.fields.find((f) => f.key === key)?.label || key;
+    out.push({ key: `fields.${key}`, label, value: v === undefined ? "" : typeof v === "string" ? v : JSON.stringify(v, null, 2) });
+  }
+  return out;
+}
+
+/** The text of a rich-text document, one line per block. */
+export function docText(doc: unknown): string {
+  const lines: string[] = [];
+  const walk = (node: unknown, line: string[]): void => {
+    if (!node || typeof node !== "object") return;
+    const n = node as { type?: unknown; text?: unknown; content?: unknown };
+    if (typeof n.text === "string") line.push(n.text);
+    if (n.type === "hardBreak") line.push("\n");
+    if (!Array.isArray(n.content)) return;
+    const inline = n.content.every((c) => c && typeof c === "object" && ("text" in c || (c as { type?: unknown }).type === "hardBreak"));
+    if (inline) {
+      const own: string[] = [];
+      for (const c of n.content) walk(c, own);
+      lines.push(own.join(""));
+      return;
+    }
+    for (const c of n.content) walk(c, line);
+  };
+  walk(doc, []);
+  return lines.join("\n");
 }
 
 function canonical(v: unknown): unknown {

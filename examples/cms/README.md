@@ -21,7 +21,9 @@ inquiries). **Surfaces:** an admin CRUD area, the admin JSON API under `/admin/a
 (schema, entries, singletons, terms, menus, media, inquiries; same-origin only, behind
 the same admin gate; a successful write clears the cached public pages) that the
 coming React admin uses, with drafts (`PUT /admin/api/entries/{id}/draft` saves a working
-copy the public site never shows until publish, and each publish records a revision) and
+copy the public site never shows until publish, and each publish records a revision; the draft
+writes, publish and discard carry the draft token `expected_updated_at`, so a write that lost to
+another tab answers 409 `stale` instead of overwriting it) and
 a themed preview of the working copy at `/admin/preview/{id}`, and a themed public site (menu-driven nav, SEO meta,
 render-cached). An image upload records its width and height; `cmd/server/main.go`
 adds WebP to the formats read with a blank import of `golang.org/x/image/webp`, the

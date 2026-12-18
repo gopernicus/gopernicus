@@ -2,6 +2,7 @@ package pgx
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -44,27 +45,60 @@ func (s *DraftStore) GetDraft(ctx context.Context, entryID string) (content.Draf
 	return content.Draft{EntryID: row.EntryID, Snapshot: row.Snapshot, UpdatedAt: row.UpdatedAt.UTC()}, nil
 }
 
-// PutDraft creates or replaces the entry's draft.
-func (s *DraftStore) PutDraft(ctx context.Context, d content.Draft) (content.Draft, error) {
-	q := `INSERT INTO ` + s.table(entryDraftsTable) + ` (entry_id, snapshot, updated_at)
-		VALUES (@entry_id, @snapshot, @updated_at)
-		ON CONFLICT (entry_id) DO UPDATE SET snapshot = EXCLUDED.snapshot, updated_at = EXCLUDED.updated_at`
+// PutDraft creates or replaces the entry's draft while it still carries the
+// expected token (zero: no draft yet), and returns the row as stored.
+func (s *DraftStore) PutDraft(ctx context.Context, d content.Draft, expected time.Time) (content.Draft, error) {
+	var q string
 	args := pgx.NamedArgs{"entry_id": d.EntryID, "snapshot": d.Snapshot, "updated_at": d.UpdatedAt.UTC()}
-	if _, err := s.db.Exec(ctx, q, args); err != nil {
-		return content.Draft{}, pgxdb.MapError(err)
+	if expected.IsZero() {
+		q = `INSERT INTO ` + s.table(entryDraftsTable) + ` (entry_id, snapshot, updated_at)
+			VALUES (@entry_id, @snapshot, @updated_at)
+			ON CONFLICT (entry_id) DO NOTHING
+			RETURNING entry_id, snapshot, updated_at`
+	} else {
+		q = `UPDATE ` + s.table(entryDraftsTable) + ` SET snapshot = @snapshot, updated_at = @updated_at
+			WHERE entry_id = @entry_id AND updated_at = @expected
+			RETURNING entry_id, snapshot, updated_at`
+		args["expected"] = expected.UTC()
 	}
-	return d, nil
+	row, err := pgxdb.QueryOne[draftRow](ctx, s.db, q, args)
+	if errors.Is(err, sdk.ErrNotFound) {
+		return content.Draft{}, s.stale(ctx, d.EntryID)
+	}
+	if err != nil {
+		return content.Draft{}, err
+	}
+	return content.Draft{EntryID: row.EntryID, Snapshot: row.Snapshot, UpdatedAt: row.UpdatedAt.UTC()}, nil
 }
 
-// DeleteDraft removes the entry's draft, or returns sdk.ErrNotFound.
-func (s *DraftStore) DeleteDraft(ctx context.Context, entryID string) error {
-	q := `DELETE FROM ` + s.table(entryDraftsTable) + ` WHERE entry_id = @entry_id`
-	n, err := pgxdb.ExecAffecting(ctx, s.db, q, pgx.NamedArgs{"entry_id": entryID})
+// DeleteDraft removes the entry's draft while it still carries the expected
+// token. With expected zero and no draft it returns sdk.ErrNotFound.
+func (s *DraftStore) DeleteDraft(ctx context.Context, entryID string, expected time.Time) error {
+	q := `DELETE FROM ` + s.table(entryDraftsTable) + ` WHERE entry_id = @entry_id AND updated_at = @expected`
+	n, err := pgxdb.ExecAffecting(ctx, s.db, q, pgx.NamedArgs{"entry_id": entryID, "expected": expected.UTC()})
 	if err != nil {
 		return pgxdb.MapError(err)
 	}
-	if n == 0 {
+	if n > 0 {
+		return nil
+	}
+	err = s.stale(ctx, entryID)
+	var stale *sdk.StaleError
+	if expected.IsZero() && errors.As(err, &stale) && stale.CurrentUpdatedAt.IsZero() {
 		return sdk.ErrNotFound
 	}
-	return nil
+	return err
+}
+
+// stale reports a conditional write that matched no row: *sdk.StaleError with
+// the stored token, or token zero when the entry has no draft.
+func (s *DraftStore) stale(ctx context.Context, entryID string) error {
+	current, err := s.GetDraft(ctx, entryID)
+	if errors.Is(err, sdk.ErrNotFound) {
+		return &sdk.StaleError{}
+	}
+	if err != nil {
+		return err
+	}
+	return &sdk.StaleError{CurrentUpdatedAt: current.UpdatedAt}
 }

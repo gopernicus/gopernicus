@@ -194,10 +194,17 @@ func (h *handlers) deleteEntry(w http.ResponseWriter, r *http.Request) {
 	web.RespondNoContent(w)
 }
 
-// publishEntry answers POST entries/{id}/publish.
+// publishEntry answers POST entries/{id}/publish. With a working copy it
+// publishes only while the draft still carries the body's expected_updated_at
+// (none means the editor saw no draft); a lost race answers 409 code "stale".
 func (h *handlers) publishEntry(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, err := h.entries.Publish(r.Context(), id); err != nil {
+	expected, err := expectedToken(w, r)
+	if err != nil {
+		web.RespondJSONError(w, web.ErrValidation(err))
+		return
+	}
+	if _, err := h.entries.PublishIfUnchanged(r.Context(), id, expected); err != nil {
 		respondError(w, err)
 		return
 	}

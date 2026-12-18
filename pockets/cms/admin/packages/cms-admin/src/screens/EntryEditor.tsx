@@ -1,42 +1,79 @@
 // The entry editor: the spine (title, slug, body, excerpt) and the type's
 // fields in the main column; status, publishing, template, hierarchy and
-// terms in the sidebar. Save writes the working copy when the server has one,
-// otherwise the entry. Publish saves first. A refused write's field errors
-// land on their editors, and focus moves to the first.
+// terms in the sidebar. With the working copy on, edits autosave as the
+// draft (AutosaveScheduler decides when), each save conditional on the draft
+// token this tab holds; a save lost to another tab or editor opens the stale
+// dialog. Publish, Discard and Load the latest run on the same chain as the
+// saves. Without the working copy, Save (or Update) writes the entry and
+// Publish saves first. A refused write's field errors land on their editors;
+// an explicit action (Publish, Save) also moves focus to the first, autosave
+// never does.
 
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { Entry, Field, Term } from "@gopernicus/cms-client";
-import { Confirm, EntryPicker, FieldEditor, FieldList, fieldAt, formMessage, useKit } from "@gopernicus/cms-admin-kit";
+import { CloseButton, Confirm, EntryPicker, FieldEditor, FieldList, Modal, fieldAt, formMessage, useKit } from "@gopernicus/cms-admin-kit";
+import { AutosaveScheduler, autosaveText, retryable, type AutosaveKind, type Phase, type SaveOutcome } from "../autosave.ts";
 import { statusOf } from "../boot.ts";
 import { editableType, ScreenTitle, SessionEnded, useAdmin } from "../context.tsx";
 import {
-  clearFieldErrors, formFromEntry, inputFromForm, renderedSpine, routeErrors, sameForm,
-  type EntryForm, type RoutedErrors, type SpineField,
+  adoptSaved, clearFieldErrors, formFromEntry, inputFromForm, renderedSpine, routeErrors, sameForm, unsavedValues,
+  type EntryForm, type RoutedErrors, type SpineField, type UnsavedValue,
 } from "../entryForm.ts";
-import { useLeaveGuard, useRouter } from "../router.tsx";
+import { useLeaveGuard, useRouter, type Settled } from "../router.tsx";
 import { routePath } from "../routes.ts";
 import { formatTime, statusLabel } from "./format.ts";
 
 const bodyField: Field = { key: "body", label: "Body", kind: "richtext", required: false };
 const noErrors: RoutedErrors = { spine: {}, fields: {}, form: [] };
 
-type Busy = "" | "save" | "publish" | "unpublish" | "delete";
+type Busy = "" | "save" | "publish" | "unpublish" | "delete" | "discard" | "reload";
 
 interface Loaded {
   entry: Entry;
-  /** The values last written to the server; the form is dirty when it differs. */
+  /** The values the server last confirmed; the form is dirty when it differs. */
   saved: EntryForm;
+  /**
+   * The form as the last save left it (adoptSaved's echo). The server may
+   * store a body or field value differently from what it was sent, so a form
+   * equal to either is not dirty, and autosave never loops on a value it
+   * cannot change.
+   */
+  echo: EntryForm | null;
   categories: Term[];
   tags: Term[];
 }
 
+interface Initial {
+  entry: Entry;
+  form: EntryForm;
+  token: string;
+  categories: Term[];
+  tags: Term[];
+}
+
+/** Reports whether form holds values the server does not have. */
+function unsaved(form: EntryForm, l: Loaded): boolean {
+  return !sameForm(form, l.saved) && !(l.echo !== null && sameForm(form, l.echo));
+}
+
+/** A refused write's API error code, read structurally like statusOf. */
+function codeOf(err: unknown): string | undefined {
+  if (err instanceof Error && err.name === "CmsApiError") {
+    const c = (err as Error & { code?: unknown }).code;
+    if (typeof c === "string") return c;
+  }
+  return undefined;
+}
+
 export function EntryEditor({ type, id }: { type: string; id: string }) {
-  const { client, schema, setNotice } = useAdmin();
+  const { client, schema, setNotice, previewBase } = useAdmin();
   const { announce } = useKit();
   const { navigate, href } = useRouter();
   const ct = editableType(schema, type)!;
   const singular = (ct.singular || ct.slug).toLowerCase();
   const workingCopy = schema.capabilities.working_copy;
+  const canPreview = schema.capabilities.preview;
+  const staleTitle = `This ${singular} changed in another tab or by another editor.`;
 
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [loadError, setLoadError] = useState<{ title: string; message: string } | null>(null);
@@ -47,21 +84,57 @@ export function EntryEditor({ type, id }: { type: string; id: string }) {
   const [sessionEnded, setSessionEnded] = useState(false);
   const [state, setState] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [focusErrors, setFocusErrors] = useState(0);
+  const [phase, setPhase] = useState<Phase>("idle");
+  const [staleValues, setStaleValues] = useState<UnsavedValue[]>([]);
+  const [staleOpen, setStaleOpen] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewRev, setPreviewRev] = useState(0);
+  /** Bumped when a reload replaces the form, so editors that hold their own state (rich text) start over. */
+  const [formRev, setFormRev] = useState(0);
   const formRef = useRef<HTMLFormElement>(null);
+  const previewRef = useRef<HTMLElement>(null);
+
+  // What the scheduler and the save chain read: always the latest render's
+  // values, never a stale closure's.
+  const latest = useRef<{ form: EntryForm | null; loaded: Loaded | null }>({ form: null, loaded: null });
+  latest.current.form = form;
+  /** The draft token this tab holds: the draft's updated_at, "" for none. */
+  const token = useRef("");
+  /** Autosave and the actions on its chain; null without the working copy or once unmounted. */
+  const sched = useRef<AutosaveScheduler | null>(null);
+  /** False once the screen is gone: no outcome touches state or speaks after that. */
+  const mounted = useRef(false);
+  /** The last autosave state announced; only a change is announced. */
+  const announced = useRef<AutosaveKind | "">("");
+  /** The first load, shared by StrictMode's second effect run so the entry and draft are fetched once. */
+  const initial = useRef<Promise<Initial> | null>(null);
+  // The save the scheduler calls: the latest render's writeDraft.
+  const write = useRef(writeDraft);
+  write.current = writeDraft;
+
+  const commit = (l: Loaded) => {
+    latest.current.loaded = l;
+    setLoaded(l);
+  };
 
   useEffect(() => {
     let live = true;
-    (async () => {
-      const [entry, categories, tags] = await Promise.all([
-        client.entries.get(id), client.terms.list("category"), client.terms.list("tag"),
-      ]);
-      const draft = workingCopy && entry.has_draft ? await client.drafts.get(id) : null;
+    // The token comes from GET draft (null, a 404, means none), never from
+    // the entry's updated_at.
+    initial.current ??= Promise.all([
+      client.entries.get(id), client.terms.list("category"), client.terms.list("tag"),
+      workingCopy ? client.drafts.get(id) : Promise.resolve(null),
+    ]).then(([entry, categories, tags, draft]) => ({
+      entry, form: formFromEntry(entry, draft), token: draft?.updated_at ?? "", categories: categories.items, tags: tags.items,
+    }));
+    initial.current.then((i) => {
       if (!live) return;
-      const f = formFromEntry(entry, draft);
-      setLoaded({ entry, saved: f, categories: categories.items, tags: tags.items });
-      setForm(f);
-    })().catch((err: unknown) => {
+      token.current = i.token;
+      commit({ entry: i.entry, saved: i.form, echo: null, categories: i.categories, tags: i.tags });
+      setForm(i.form);
+    }, (err: unknown) => {
       if (!live) return;
       const s = statusOf(err);
       setLoadError(s === 404 ? { title: "Entry not found", message: `There is no ${singular} with this ID. It may have been deleted.` }
@@ -69,12 +142,74 @@ export function EntryEditor({ type, id }: { type: string; id: string }) {
         : { title: `Couldn't load the ${singular}`, message: formMessage(err) });
     });
     return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, id, workingCopy, singular]);
 
-  const dirty = !!form && !!loaded && !sameForm(form, loaded.saved);
-  useLeaveGuard(dirty);
+  // The scheduler lives as long as the screen. Leaving makes one last save
+  // of what is pending; if that fails, the next screen says so.
+  useEffect(() => {
+    mounted.current = true;
+    if (!workingCopy) return () => { mounted.current = false; };
+    const s = new AutosaveScheduler({
+      save: (explicit) => write.current(explicit),
+      isDirty: () => {
+        const { form: f, loaded: l } = latest.current;
+        return !!f && !!l && unsaved(f, l);
+      },
+      onPhase: (p) => { if (mounted.current) setPhase(p); },
+    });
+    sched.current = s;
+    const onHide = () => { if (document.visibilityState === "hidden") void s.flush(); };
+    document.addEventListener("visibilitychange", onHide);
+    return () => {
+      mounted.current = false;
+      sched.current = null;
+      document.removeEventListener("visibilitychange", onHide);
+      void s.leave().then((out) => {
+        if (out === "clean") return;
+        const title = latest.current.form?.title || latest.current.loaded?.saved.title || `Untitled ${singular}`;
+        const msg = `Your last changes to “${title}” weren't saved. Open it to review.`;
+        setNotice(msg);
+        announce(msg);
+      });
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workingCopy]);
 
-  // After a refused write, move focus to the first field that shows an error.
+  const dirty = !!form && !!loaded && unsaved(form, loaded);
+
+  // Each edit tells the scheduler; it decides whether a save may be
+  // scheduled now (not while one is in flight, retrying, stale or during
+  // publish, discard or a reload).
+  useEffect(() => {
+    if (dirty) sched.current?.edited();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [form]);
+
+  // In-app navigation first saves what is pending, and asks only when that
+  // could not save; a stale editor stays, its dialog says why. Back, forward,
+  // reload and close cannot wait for a save: they ask while edits are at
+  // risk (failing or stale), and the browser's own prompt guards a reload or
+  // close while anything is unsaved.
+  const settle = useCallback(async (): Promise<Settled> => {
+    const s = sched.current;
+    if (!s) return "leave";
+    const out = await s.settle();
+    return out === "clean" ? "leave" : out === "stale" ? "stay" : "ask";
+  }, []);
+  useLeaveGuard(workingCopy ? dirty && (phase === "retrying" || phase === "failed" || phase === "stale") : dirty,
+    undefined, workingCopy ? settle : undefined);
+  useEffect(() => {
+    if (!workingCopy || !dirty) return;
+    const onUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onUnload);
+    return () => window.removeEventListener("beforeunload", onUnload);
+  }, [workingCopy, dirty]);
+
+  // After a refused explicit write, move focus to the first field that shows an error.
   useEffect(() => {
     if (focusErrors === 0) return;
     // The first invalid control, or the first field message whose editor
@@ -92,6 +227,94 @@ export function EntryEditor({ type, id }: { type: string; id: string }) {
       : el;
     target.focus();
   }, [focusErrors]);
+
+  // Opening the preview where it stacks below the form brings it into view.
+  useEffect(() => {
+    const pane = previewRef.current;
+    const formEl = formRef.current;
+    if (!previewOpen || !pane || !formEl) return;
+    if (pane.getBoundingClientRect().top >= formEl.getBoundingClientRect().bottom - 1) {
+      pane.scrollIntoView({ block: "start" });
+      pane.querySelector<HTMLElement>(".gp-preview__title")?.focus({ preventScroll: true });
+    }
+  }, [previewOpen]);
+
+  /**
+   * One conditional draft write of the latest form; the scheduler calls it
+   * only while the form holds unsaved values. explicit (Publish, Enter in a
+   * field) lets a refusal move focus.
+   */
+  async function writeDraft(explicit: boolean): Promise<SaveOutcome> {
+    const { form: sent, loaded: l } = latest.current;
+    if (!sent || !l) return "saved";
+    try {
+      const d = await client.drafts.save(id, inputFromForm(sent, ct), token.current || undefined);
+      token.current = d.updated_at;
+      if (!mounted.current) return "saved";
+      const cur = latest.current.loaded!;
+      const saved = formFromEntry(cur.entry, d);
+      const adopted = adoptSaved(sent, saved, latest.current.form ?? sent);
+      if (adopted.form !== latest.current.form) {
+        latest.current.form = adopted.form;
+        setForm(adopted.form);
+      }
+      commit({ ...cur, entry: { ...cur.entry, has_draft: true }, saved, echo: adopted.echo });
+      setErrors(noErrors);
+      setFormError("");
+      setSessionEnded(false);
+      const msg = autosaveText("saved", formatTime(new Date()), cur.entry.status === "published")
+        + (adopted.adjusted ? ". Some values were adjusted when saved." : "");
+      setState(msg);
+      if (announced.current !== "saved" || adopted.adjusted) announce(msg);
+      announced.current = "saved";
+      setPreviewRev((n) => n + 1);
+      return "saved";
+    } catch (err) {
+      if (!mounted.current) return statusOf(err) === 409 && codeOf(err) === "stale" ? "stale" : retryable(statusOf(err)) ? "retry" : "refused";
+      const s = statusOf(err);
+      if (s === 409 && codeOf(err) === "stale") {
+        showStale();
+        return "stale";
+      }
+      if (!retryable(s)) {
+        announced.current = "";
+        refused(err, "save", undefined, explicit);
+        return "refused";
+      }
+      setSessionEnded(s === 401);
+      setFormError("");
+      if (announced.current !== "retrying") announce(autosaveText("retrying", ""));
+      announced.current = "retrying";
+      return "retry";
+    }
+  }
+
+  /** Shows the stale dialog with this tab's unsaved values; the scheduler already stopped saving. */
+  function showStale() {
+    const { form: f, loaded: l } = latest.current;
+    const names = new Map([...(l?.categories ?? []), ...(l?.tags ?? [])].map((t) => [t.id, t.name]));
+    setStaleValues(f && l ? unsavedValues(f, l.saved, ct, (tid) => names.get(tid) ?? tid) : []);
+    setStaleOpen(true);
+    setState("");
+    announced.current = "";
+  }
+
+  /** Reloads the entry and its draft (and the token) into a clean form. */
+  async function reload(): Promise<void> {
+    const [entry, draft] = await Promise.all([client.entries.get(id), workingCopy ? client.drafts.get(id) : Promise.resolve(null)]);
+    token.current = draft?.updated_at ?? "";
+    const f = formFromEntry(entry, draft);
+    commit({ ...latest.current.loaded!, entry, saved: f, echo: null });
+    latest.current.form = f;
+    setForm(f);
+    setFormRev((n) => n + 1);
+  }
+
+  /** Runs an action on the save chain (after any save in flight, autosave held off) when there is one. */
+  function onChain(work: (saveFirst: () => Promise<void>) => Promise<void>): Promise<void> {
+    const s = sched.current;
+    return s ? s.exclusive(work) : work(async () => {});
+  }
 
   // One heading for every state, so the focus it takes on arrival survives
   // the load.
@@ -141,24 +364,34 @@ export function EntryEditor({ type, id }: { type: string; id: string }) {
   };
 
   /**
-   * Shows a refused write: field errors on their editors, the rest at form
-   * level. lead opens each message ("Couldn't save"). A 401 keeps the screen
-   * and its edits, and says so in place.
+   * Shows a refused write: a stale token opens the stale dialog; field
+   * errors land on their editors, the rest at form level. lead opens each
+   * message ("Couldn't save"). focus (an explicit action) moves focus to the
+   * first field in error; otherwise (autosave) the message is announced and
+   * focus stays where the editor is typing. A 401 keeps the screen and its
+   * edits, and says so in place.
    */
-  function refused(err: unknown, action: string, lead = `Couldn't ${action}`) {
+  function refused(err: unknown, action: string, lead = `Couldn't ${action}`, focus = true) {
     const s = statusOf(err);
+    if (s === 409 && codeOf(err) === "stale") {
+      sched.current?.markStale();
+      showStale();
+      return;
+    }
     setSessionEnded(s === 401);
     const fields = (err as { fields?: { field: string; message: string; code?: string }[] }).fields ?? [];
     if (fields.length > 0) {
       const routed = routeErrors(fields, (path) => {
-        const f = fieldAt(path, ct.fields, form!.fields, schema.blocks);
+        const f = fieldAt(path, ct.fields, latest.current.form!.fields, schema.blocks);
         return f && (f.label || f.key);
       }, renderedSpine(ct));
       setErrors(routed);
       const placed = fields.length - routed.form.length;
+      const msg = placed ? `${lead}: fix the highlighted ${placed === 1 ? "field" : "fields"}.` : routed.form.length ? `${lead}.` : "";
       setFormError(routed.form.length ? `${lead}: ${routed.form.join("\n")}` : "");
-      setState(placed ? `${lead}: fix the highlighted ${placed === 1 ? "field" : "fields"}.` : routed.form.length ? `${lead}.` : "");
-      if (placed) setFocusErrors((n) => n + 1);
+      setState(msg);
+      if (placed && focus) setFocusErrors((n) => n + 1);
+      else if (msg && !routed.form.length) announce(msg);
       return;
     }
     setErrors(noErrors);
@@ -169,21 +402,17 @@ export function EntryEditor({ type, id }: { type: string; id: string }) {
     else setFormError(`${lead}: ${formMessage(err)}`);
   }
 
-  /** Writes the form; true when it was saved. */
+  /** Writes the form to the entry (working copy off); true when it was saved. */
   async function save(action = "save"): Promise<boolean> {
     const sent = form!;
-    const input = inputFromForm(sent, ct);
     try {
-      if (workingCopy) {
-        await client.drafts.save(id, input);
-        setLoaded((l) => l && { ...l, entry: { ...l.entry, has_draft: true }, saved: sent });
-      } else {
-        const e = await client.entries.update(id, { ...input, status: loaded!.entry.status });
-        setLoaded((l) => l && { ...l, entry: e, saved: sent });
-      }
+      const e = await client.entries.update(id, { ...inputFromForm(sent, ct), status: loaded!.entry.status });
+      const cur = latest.current.loaded!;
+      commit({ ...cur, entry: e, saved: formFromEntry(e, null), echo: sent });
       setErrors(noErrors);
       setFormError("");
       setSessionEnded(false);
+      setPreviewRev((n) => n + 1);
       return true;
     } catch (err) {
       refused(err, action);
@@ -197,47 +426,68 @@ export function EntryEditor({ type, id }: { type: string; id: string }) {
     try {
       await work();
     } finally {
-      setBusy("");
+      if (mounted.current) setBusy("");
     }
   }
 
+  const stale = phase === "stale";
   // Without a working copy, saving a published entry changes the live page.
   const liveUpdate = !workingCopy && entry.status === "published";
   const onSave = () => run("save", async () => {
     if (await save(liveUpdate ? "update" : "save")) {
-      const msg = workingCopy
-        ? entry.status === "published"
-          ? "Saved as a draft. Publish changes to update the site."
-          : "Saved as a draft. Publish to put it on the site."
-        : liveUpdate ? `Updated the live page at ${formatTime(new Date())}.`
-        : `Saved at ${formatTime(new Date())}.`;
+      const msg = liveUpdate ? `Updated the live page at ${formatTime(new Date())}.` : `Saved at ${formatTime(new Date())}.`;
       setState(msg);
       announce(msg);
     }
   });
 
-  const onPublish = () => run("publish", async () => {
-    const savedFirst = dirty;
-    if (savedFirst && !(await save("publish"))) return;
-    try {
-      const e = await client.entries.publish(id);
-      setLoaded((l) => l && { ...l, entry: e, saved: form! });
-      setErrors(noErrors);
-      setFormError("");
-      setSessionEnded(false);
-      const msg = `Published at ${formatTime(new Date())}.`;
-      setState(msg);
-      announce(msg);
-    } catch (err) {
-      // The save went through; say so, so the editor knows the edits are kept.
-      refused(err, "publish", savedFirst ? `${workingCopy ? "Saved as a draft" : "Saved"}, but couldn't publish` : undefined);
+  const onPublish = () => {
+    if (stale) {
+      announce("Load the latest first.");
+      return;
     }
-  });
+    return run("publish", async () => {
+      // With a working copy the edits are in the draft once saved, so a
+      // refused publish keeps them either way.
+      const savedFirst = workingCopy ? dirty || entry.has_draft : dirty;
+      if (!workingCopy && savedFirst && !(await save("publish"))) return;
+      await onChain(async (saveFirst) => {
+        if (workingCopy) {
+          await saveFirst();
+          // A save that failed or went stale said why. An edit typed while it
+          // was in flight is newer than the draft and autosaves after.
+          const p = sched.current?.phase;
+          if (p === "stale" || p === "failed" || p === "retrying") return;
+        }
+        // The draft being published is what the last save left (its echo):
+        // an edit made from here on is newer, and autosaves as a new draft.
+        const published = latest.current.loaded!.echo;
+        try {
+          const e = await client.entries.publish(id, workingCopy ? token.current || undefined : undefined);
+          token.current = "";
+          if (!mounted.current) return;
+          commit({ ...latest.current.loaded!, entry: e, saved: formFromEntry(e, null), echo: published });
+          setErrors(noErrors);
+          setFormError("");
+          setSessionEnded(false);
+          setPreviewRev((n) => n + 1);
+          const msg = `Published at ${formatTime(new Date())}.`;
+          setState(msg);
+          announce(msg);
+          announced.current = "";
+        } catch (err) {
+          if (!mounted.current) return;
+          refused(err, "publish", savedFirst ? `${workingCopy ? "Saved as a draft" : "Saved"}, but couldn't publish` : undefined);
+        }
+      });
+    });
+  };
 
   const onUnpublish = () => run("unpublish", async () => {
     try {
       const e = await client.entries.unpublish(id);
-      setLoaded((l) => l && { ...l, entry: e });
+      commit({ ...latest.current.loaded!, entry: e });
+      setPreviewRev((n) => n + 1);
       const msg = `Unpublished. The ${singular} is a draft and off the site.`;
       setState(msg);
       announce(msg);
@@ -246,89 +496,214 @@ export function EntryEditor({ type, id }: { type: string; id: string }) {
     }
   });
 
-  const onDelete = () => run("delete", async () => {
+  // A save in flight lands first (the chain), so the token is current.
+  const onDiscard = () => run("discard", () => onChain(async () => {
+    try {
+      await client.drafts.discard(id, token.current || undefined);
+    } catch (err) {
+      refused(err, "discard the changes");
+      return;
+    }
+    token.current = "";
+    try {
+      await reload();
+    } catch (err) {
+      setFormError(`Discarded the draft, but couldn't load the live ${singular}: ${formMessage(err)}. Reload the page.`);
+      return;
+    }
+    sched.current?.reset();
+    setErrors(noErrors);
+    setFormError("");
+    setPreviewRev((n) => n + 1);
+    const msg = `Discarded the draft. The editor shows the live ${singular}.`;
+    setState(msg);
+    announce(msg);
+    announced.current = "";
+  }));
+
+  const onLoadLatest = () => run("reload", () => onChain(async () => {
+    try {
+      await reload();
+    } catch (err) {
+      setFormError(`Couldn't load the latest version: ${formMessage(err)}`);
+      return;
+    }
+    sched.current?.reset();
+    setStaleOpen(false);
+    setStaleValues([]);
+    setErrors(noErrors);
+    setFormError("");
+    setSessionEnded(false);
+    setPreviewRev((n) => n + 1);
+    const msg = "Loaded the latest version.";
+    setState(msg);
+    announce(msg);
+  }));
+
+  const onDelete = () => run("delete", () => onChain(async () => {
     try {
       await client.entries.remove(id);
-      const msg = `Deleted “${loaded.saved.title || entry.slug}”.`;
-      setNotice(msg);
-      announce(msg);
-      navigate(routePath({ name: "list", type }), { force: true });
     } catch (err) {
       refused(err, "delete");
+      return;
     }
-  });
+    sched.current?.dispose();
+    const msg = `Deleted “${loaded.saved.title || entry.slug}”.`;
+    setNotice(msg);
+    announce(msg);
+    navigate(routePath({ name: "list", type }), { force: true });
+  }));
 
   const spine = errors.spine;
   const published = entry.status === "published";
   const pendingDraft = published && workingCopy && entry.has_draft;
+  // Published with no draft and nothing typed: the editor shows the live
+  // page, so there is nothing to publish.
+  const upToDate = published && workingCopy && !entry.has_draft && !dirty;
+  const stateText = workingCopy && phase === "saving" ? autosaveText("saving", "")
+    : workingCopy && phase === "retrying" ? autosaveText("retrying", "")
+    : stale ? `Not saved: this ${singular} changed elsewhere.`
+    : phase === "failed" && state ? state
+    : dirty ? "Unsaved changes"
+    : state || (!workingCopy ? "" : upToDate ? "Live and up to date" : "Changes save automatically as a draft.");
+  const heading = loaded.saved.title || `Untitled ${singular}`;
   return (
     <>
-      {header(loaded.saved.title || `Untitled ${singular}`, `Edit ${singular}: ${loaded.saved.title}`)}
-      <form ref={formRef} className="gp-editor" noValidate aria-label={`Edit ${singular}`}
-        onSubmit={(e) => { e.preventDefault(); void onSave(); }}>
-        {(formError || sessionEnded) && (
-          <p className="gp-error gp-editor__form-error" role="alert">{sessionEnded ? <SessionEnded /> : formError}</p>
-        )}
-        <div className="gp-editor__grid">
-          <div className="gp-editor__main">
-            <SpineInput name="title" label="Title" required error={spine.title} value={form.title} onChange={(v) => set("title", v)} large />
-            <SpineInput name="slug" label="Slug" error={spine.slug} value={form.slug} onChange={(v) => set("slug", v)}
-              help="Part of the entry's public URL. Changing it moves the page to a new URL, and the old one stops working." />
-            <FieldEditor field={bodyField} value={form.body} onChange={(v) => set("body", v)} idPrefix="gp-entry" error={spine.body} />
-            <SpineInput name="excerpt" label="Excerpt" multiline error={spine.excerpt} value={form.excerpt} onChange={(v) => set("excerpt", v)}
-              help="A short summary for lists and search results." />
-            {ct.fields.length > 0 && (
-              <div className="gp-editor__fields">
-                <FieldList fields={ct.fields} values={form.fields} onChange={setField} errors={errors.fields} />
+      {header(heading, `Edit ${singular}: ${loaded.saved.title}`)}
+      <div className={previewOpen ? "gp-workspace gp-workspace--preview" : "gp-workspace"}>
+        <div className="gp-workspace__grid">
+          <form ref={formRef} className="gp-editor" noValidate aria-label={`Edit ${singular}`}
+            onSubmit={(e) => { e.preventDefault(); void (workingCopy ? sched.current?.flush(true) : onSave()); }}>
+            {stale && !staleOpen && (
+              <div className="gp-editor__stale" role="alert">
+                <p>{staleTitle} This tab's changes aren't being saved.</p>
+                <div className="gp-actions">
+                  <button type="button" className="gp-button gp-button--primary" aria-busy={busy === "reload"} onClick={() => void onLoadLatest()}>Load the latest</button>
+                  {staleValues.length > 0 && <button type="button" className="gp-button" onClick={() => setStaleOpen(true)}>Show this tab's changes</button>}
+                </div>
               </div>
             )}
-          </div>
-          <div className="gp-editor__side">
-            <section className="gp-panel" aria-labelledby="gp-panel-publish">
-              <h2 id="gp-panel-publish" className="gp-panel__title">Publish</h2>
-              <p className="gp-editor__status">
-                <span className={`gp-admin__status gp-admin__status--${entry.status}`}>{statusLabel(entry.status)}</span>
-                {pendingDraft && <span className="gp-help"> Draft changes are saved but not live.</span>}
-              </p>
-              <div className="gp-actions">
-                <button type="submit" className={liveUpdate ? "gp-button gp-button--primary" : "gp-button"} aria-busy={busy === "save"}>
-                  {liveUpdate ? "Update" : "Save"}
-                </button>
-                {!liveUpdate && (
-                  <button type="button" className="gp-button gp-button--primary" aria-busy={busy === "publish"} onClick={() => void onPublish()}>
-                    {pendingDraft ? "Publish changes" : "Publish"}
-                  </button>
-                )}
-                {published && (
-                  <button type="button" className="gp-button" aria-busy={busy === "unpublish"} onClick={() => void onUnpublish()}>Unpublish</button>
+            {(formError || sessionEnded) && (
+              <p className="gp-error gp-editor__form-error" role="alert">{sessionEnded ? <SessionEnded /> : formError}</p>
+            )}
+            <div className="gp-editor__grid" key={formRev}>
+              <div className="gp-editor__main">
+                <SpineInput name="title" label="Title" required error={spine.title} value={form.title} onChange={(v) => set("title", v)} large />
+                <SpineInput name="slug" label="Slug" error={spine.slug} value={form.slug} onChange={(v) => set("slug", v)}
+                  help="Part of the entry's public URL. Changing it moves the page to a new URL, and the old one stops working." />
+                <FieldEditor field={bodyField} value={form.body} onChange={(v) => set("body", v)} idPrefix="gp-entry" error={spine.body} />
+                <SpineInput name="excerpt" label="Excerpt" multiline error={spine.excerpt} value={form.excerpt} onChange={(v) => set("excerpt", v)}
+                  help="A short summary for lists and search results." />
+                {ct.fields.length > 0 && (
+                  <div className="gp-editor__fields">
+                    <FieldList fields={ct.fields} values={form.fields} onChange={setField} errors={errors.fields} />
+                  </div>
                 )}
               </div>
-              <p className="gp-editor__state" data-testid="editor-state">{dirty ? "Unsaved changes" : state}</p>
-              <button type="button" className="gp-button gp-button--danger" onClick={() => setConfirmDelete(true)}>Delete {singular}</button>
+              <div className="gp-editor__side">
+                <section className="gp-panel" aria-labelledby="gp-panel-publish">
+                  <h2 id="gp-panel-publish" className="gp-panel__title">Publish</h2>
+                  <p className="gp-editor__status">
+                    <span className={`gp-admin__status gp-admin__status--${entry.status}`}>{statusLabel(entry.status)}</span>
+                    {pendingDraft && <span className="gp-help"> Draft changes are saved but not live.</span>}
+                  </p>
+                  <div className="gp-actions">
+                    {!workingCopy && (
+                      <button type="submit" className={liveUpdate ? "gp-button gp-button--primary" : "gp-button"} aria-busy={busy === "save"}>
+                        {liveUpdate ? "Update" : "Save"}
+                      </button>
+                    )}
+                    {!liveUpdate && !upToDate && (
+                      <button type="button" className="gp-button gp-button--primary" aria-busy={busy === "publish"}
+                        aria-disabled={stale || undefined} aria-describedby={stale ? "gp-editor-state" : undefined} onClick={() => void onPublish()}>
+                        {pendingDraft ? "Publish changes" : "Publish"}
+                      </button>
+                    )}
+                    {published && (
+                      <button type="button" className="gp-button" aria-busy={busy === "unpublish"} onClick={() => void onUnpublish()}>Unpublish</button>
+                    )}
+                    {pendingDraft && (
+                      <button type="button" className="gp-button" aria-busy={busy === "discard"} onClick={() => setConfirmDiscard(true)}>Discard changes</button>
+                    )}
+                  </div>
+                  <p className="gp-editor__state" id="gp-editor-state" data-testid="editor-state">{stateText}</p>
+                  <div className="gp-actions">
+                    {canPreview && (
+                      <button type="button" className="gp-button" aria-expanded={previewOpen} aria-controls={previewOpen ? "gp-preview" : undefined}
+                        onClick={() => setPreviewOpen((o) => !o)}>
+                        Preview
+                      </button>
+                    )}
+                    <button type="button" className="gp-button gp-button--danger" onClick={() => setConfirmDelete(true)}>Delete {singular}</button>
+                  </div>
+                </section>
+                {(ct.templates.length > 1 || ct.hierarchical) && (
+                  <section className="gp-panel" aria-labelledby="gp-panel-attributes">
+                    <h2 id="gp-panel-attributes" className="gp-panel__title">Attributes</h2>
+                    {ct.templates.length > 1 && (
+                      <SpineSelect name="template" label="Template" error={spine.template} value={form.template}
+                        options={ct.templates.includes(form.template) || !form.template ? ct.templates : [form.template, ...ct.templates]}
+                        onChange={(v) => set("template", v)} />
+                    )}
+                    {ct.hierarchical && (
+                      <>
+                        <ParentField type={ct.slug} self={id} value={form.parent_id} error={spine.parent_id} onChange={(v) => set("parent_id", v)} />
+                        <SpineInput name="menu_order" label="Menu order" error={spine.menu_order} number
+                          value={String(form.menu_order)} onChange={(v) => set("menu_order", Number.parseInt(v, 10) || 0)}
+                          help="Lower numbers come first among siblings." />
+                      </>
+                    )}
+                  </section>
+                )}
+                <TermBoxes legend="Categories" terms={loaded.categories} tree value={form.term_ids} onChange={(v) => set("term_ids", v)} />
+                <TermBoxes legend="Tags" terms={loaded.tags} value={form.term_ids} onChange={(v) => set("term_ids", v)} />
+              </div>
+            </div>
+          </form>
+          {previewOpen && (
+            <section id="gp-preview" ref={previewRef} className="gp-preview" aria-labelledby="gp-preview-title">
+              <div className="gp-preview__header">
+                <h2 id="gp-preview-title" className="gp-panel__title gp-preview__title" tabIndex={-1}>Preview</h2>
+                <button type="button" className="gp-button" aria-expanded="true" aria-controls="gp-preview" onClick={() => setPreviewOpen(false)}>Hide preview</button>
+              </div>
+              <p className="gp-help">{workingCopy ? "The saved draft, as the site would show it. It refreshes after each save." : "As the site shows it. It refreshes after each save."}</p>
+              <p className="gp-editor__state" aria-hidden="true">{stateText}</p>
+              {/* No scripts: the page renders with its styles and images, and cannot act as the admin. */}
+              <iframe className="gp-preview__frame" title={`Preview of ${heading}`} sandbox="allow-same-origin"
+                src={`${previewBase}/${encodeURIComponent(id)}?r=${previewRev}`} />
             </section>
-            {(ct.templates.length > 1 || ct.hierarchical) && (
-              <section className="gp-panel" aria-labelledby="gp-panel-attributes">
-                <h2 id="gp-panel-attributes" className="gp-panel__title">Attributes</h2>
-                {ct.templates.length > 1 && (
-                  <SpineSelect name="template" label="Template" error={spine.template} value={form.template}
-                    options={ct.templates.includes(form.template) || !form.template ? ct.templates : [form.template, ...ct.templates]}
-                    onChange={(v) => set("template", v)} />
-                )}
-                {ct.hierarchical && (
-                  <>
-                    <ParentField type={ct.slug} self={id} value={form.parent_id} error={spine.parent_id} onChange={(v) => set("parent_id", v)} />
-                    <SpineInput name="menu_order" label="Menu order" error={spine.menu_order} number
-                      value={String(form.menu_order)} onChange={(v) => set("menu_order", Number.parseInt(v, 10) || 0)}
-                      help="Lower numbers come first among siblings." />
-                  </>
-                )}
-              </section>
-            )}
-            <TermBoxes legend="Categories" terms={loaded.categories} tree value={form.term_ids} onChange={(v) => set("term_ids", v)} />
-            <TermBoxes legend="Tags" terms={loaded.tags} value={form.term_ids} onChange={(v) => set("term_ids", v)} />
-          </div>
+          )}
         </div>
-      </form>
+      </div>
+      <Modal open={staleOpen} title={staleTitle} className="gp-stale"
+        onClose={(v) => { setStaleOpen(false); if (v === "load") void onLoadLatest(); }}>
+        <p>
+          This tab's changes weren't saved, so nothing was overwritten. Load the latest version to keep editing
+          {staleValues.length > 0 ? ", after copying anything below you want to keep." : "."}
+        </p>
+        {staleValues.length > 0 ? (
+          <div className="gp-stale__values">
+            {staleValues.map((v, i) => (
+              <div className="gp-field" key={v.key}>
+                <label htmlFor={`gp-stale-${i}`}>{v.label}</label>
+                <textarea id={`gp-stale-${i}`} className="gp-input" readOnly value={v.value}
+                  rows={Math.min(8, v.value.split("\n").length + 1)} data-autofocus={i === 0 ? "" : undefined} />
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="gp-help">This tab has no unsaved changes.</p>
+        )}
+        <div className="gp-dialog__actions">
+          <CloseButton value="load" className="gp-button gp-button--primary" autoFocusOnOpen={staleValues.length === 0}>Load the latest</CloseButton>
+        </div>
+      </Modal>
+      <Confirm
+        open={confirmDiscard} title="Discard the draft changes?"
+        message={`The draft is deleted, and the editor shows the live ${singular} again. The live page doesn't change. This can't be undone.`}
+        confirmLabel="Discard changes"
+        onClose={(ok) => { setConfirmDiscard(false); if (ok) void onDiscard(); }}
+      />
       <Confirm
         open={confirmDelete} title={`Delete “${loaded.saved.title || entry.slug}”?`}
         message={`The ${singular} is removed from the site and the admin. This can't be undone.`} confirmLabel={`Delete ${singular}`}
@@ -337,6 +712,7 @@ export function EntryEditor({ type, id }: { type: string; id: string }) {
     </>
   );
 }
+
 
 /** A spine text input with its label, help and error. */
 function SpineInput({ name, label, value, onChange, error, help, required, multiline, large, number }: {

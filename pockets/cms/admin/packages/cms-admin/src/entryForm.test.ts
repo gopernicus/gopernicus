@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Draft, Entry } from "@gopernicus/cms-client";
-import { clearFieldErrors, formFromEntry, inputFromForm, renderedSpine, routeErrors, sameForm, sentence } from "./entryForm.ts";
+import { adoptSaved, clearFieldErrors, docText, formFromEntry, inputFromForm, renderedSpine, routeErrors, sameForm, sentence, unsavedValues } from "./entryForm.ts";
 
 const entry: Entry = {
   id: "e1", type: "page", slug: "about", title: "About", status: "published", excerpt: "", author: "ann",
@@ -81,4 +81,46 @@ test("sentence turns a fragment into a sentence", () => {
   assert.equal(sentence("Title", "Already taken."), "Already taken.");
   assert.equal(sentence("Title", "Already taken"), "Already taken.");
   assert.equal(sentence("Title", ""), "Title is not valid.");
+});
+
+test("unsavedValues lists what differs, as text to copy", () => {
+  const saved = formFromEntry(entry, null);
+  const form = {
+    ...saved,
+    title: "About us",
+    body: { type: "doc", content: [{ type: "heading", content: [{ type: "text", text: "Hi" }] }, { type: "paragraph", content: [{ type: "text", text: "Two " }, { type: "text", text: "parts" }] }] },
+    fields: { tagline: "hi", faq: [{ id: "a", question: "Q?" }] },
+    term_ids: ["t1", "t3"],
+  };
+  const fields = [{ key: "faq", label: "FAQ", kind: "list" }, { key: "tagline", label: "Tagline", kind: "text" }] as const;
+  const got = unsavedValues(form, saved, { fields: fields as never }, (id) => `term ${id}`);
+  assert.deepEqual(got.map((v) => [v.key, v.label]), [["title", "Title"], ["body", "Body"], ["term_ids", "Categories and tags"], ["fields.faq", "FAQ"]]);
+  assert.equal(got[1]?.value, "Hi\nTwo parts");
+  assert.equal(got[2]?.value, "term t1, term t3");
+  assert.equal(got[3]?.value, JSON.stringify([{ id: "a", question: "Q?" }], null, 2));
+  assert.deepEqual(unsavedValues(saved, saved, { fields: [] }, String), []);
+});
+
+test("docText reads nested blocks", () => {
+  assert.equal(docText(undefined), "");
+  assert.equal(docText({ type: "doc", content: [{ type: "bulletList", content: [{ type: "listItem", content: [{ type: "paragraph", content: [{ type: "text", text: "one" }] }] }] }] }), "one");
+});
+
+test("adoptSaved takes the server's plain values unless the editor changed them since, and flags the rest", () => {
+  const base = formFromEntry(entry, null);
+  const sent = { ...base, slug: "", title: "Sent title" };
+  const saved = { ...sent, slug: "live-slug" };
+  const untouched = adoptSaved(sent, saved, sent);
+  assert.equal(untouched.form.slug, "live-slug");
+  assert.equal(untouched.echo.slug, "live-slug");
+  assert.equal(untouched.adjusted, false);
+
+  const typedSince = adoptSaved(sent, saved, { ...sent, slug: "new-typing" });
+  assert.equal(typedSince.form.slug, "new-typing", "an edit made after sending is kept");
+  assert.equal(typedSince.echo.slug, "live-slug");
+
+  const same = adoptSaved(sent, sent, sent);
+  assert.equal(same.form, sent, "nothing to adopt keeps the form object");
+  assert.equal(adoptSaved(sent, { ...sent, fields: { x: 1 } }, sent).adjusted, true);
+  assert.equal(adoptSaved(sent, { ...sent, term_ids: [...sent.term_ids].reverse() }, sent).form, sent, "term order is not a difference");
 });

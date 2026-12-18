@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/content"
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/content/richtext"
@@ -31,7 +32,7 @@ type entryService interface {
 	Delete(ctx context.Context, id string) error
 	List(ctx context.Context, q content.EntryQuery) (list.Page[content.Entry], error)
 	ListByTerm(ctx context.Context, termID string, q content.EntryQuery) (list.Page[content.Entry], error)
-	Publish(ctx context.Context, id string) (content.Entry, error)
+	PublishIfUnchanged(ctx context.Context, id string, expected time.Time) (content.Entry, error)
 	Unpublish(ctx context.Context, id string) (content.Entry, error)
 	SetTerms(ctx context.Context, entryID string, termIDs []string) error
 }
@@ -192,10 +193,17 @@ func (h *EntryHandlers) Update(w http.ResponseWriter, r *http.Request, ct conten
 	web.RespondRedirect(w, r, "/"+ct.AdminBase()+"/"+e.ID+"/edit", http.StatusSeeOther)
 }
 
-// Publish marks an entry published and redirects back to its editor.
+// Publish marks an entry published and redirects back to its editor. This
+// form never sees the working copy, so it publishes only while the entry has
+// no draft: a draft saved in the admin app is the editor's to publish there,
+// never this form's to apply blind.
 func (h *EntryHandlers) Publish(w http.ResponseWriter, r *http.Request, ct content.ContentType) {
 	id := r.PathValue("id")
-	if _, err := h.svc.Publish(r.Context(), id); err != nil {
+	if _, err := h.svc.PublishIfUnchanged(r.Context(), id, time.Time{}); err != nil {
+		var stale *sdk.StaleError
+		if errors.As(err, &stale) {
+			err = web.NewSafeDomainError(web.ErrStateConflict("This "+ct.Singular+" has unpublished changes saved in the admin app. Publish or discard them there."), err)
+		}
 		h.renderError(w, r, err)
 		return
 	}

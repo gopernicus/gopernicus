@@ -55,3 +55,16 @@ export function statusOf(err: unknown): number | undefined {
   }
   return undefined;
 }
+
+/**
+ * Where the preview lives when the host does not say: the cms mounts it beside
+ * the admin API, so "/admin/api" previews at "/admin/preview". Only right
+ * when apiBase is {adminPath}/api; a host that moves the API must set
+ * previewBase.
+ */
+export function defaultPreviewBase(apiBase: string): string {
+  let end = apiBase.length;
+  while (end > 0 && apiBase.charCodeAt(end - 1) === 47) end--;
+  const api = apiBase.slice(0, end);
+  return (api.endsWith("/api") ? api.slice(0, -4) : api) + "/preview";
+}
