@@ -1,5 +1,6 @@
 // One content type's entries: title search, status filter, order, and cursor
-// paging with "Load more".
+// paging with "Load more". The filters live in the URL query, so Back from an
+// entry restores the list the editor left.
 
 import { useEffect, useId, useRef, useState } from "react";
 import type { EntryStatus, EntrySummary } from "@gopernicus/cms-client";
@@ -7,7 +8,7 @@ import { formMessage, useKit } from "@gopernicus/cms-admin-kit";
 import { editableType, ScreenTitle, SessionEnded, useAdmin } from "../context.tsx";
 import { statusOf } from "../boot.ts";
 import { useRouter } from "../router.tsx";
-import { routePath } from "../routes.ts";
+import { listFilters, listSearch, routePath, type ListFilters } from "../routes.ts";
 import { formatDateTime, statusLabel } from "./format.ts";
 
 /** The server's entry orderings (content.OrderFields: created_at only). */
@@ -15,6 +16,7 @@ const ORDERS = [
   { value: "created_at:desc", label: "Newest first" },
   { value: "created_at:asc", label: "Oldest first" },
 ] as const;
+const ORDER_VALUES: readonly string[] = ORDERS.map((o) => o.value);
 
 const PAGE_SIZE = 20;
 const SEARCH_DELAY_MS = 300;
@@ -31,13 +33,11 @@ interface ListState {
 export function EntryList({ type }: { type: string }) {
   const { client, schema, notice, setNotice } = useAdmin();
   const { announce } = useKit();
-  const { href } = useRouter();
+  const { href, search, setSearch } = useRouter();
   const ct = editableType(schema, type)!;
   const plural = ct.plural || ct.slug;
-  const [q, setQ] = useState("");
-  const [query, setQuery] = useState("");
-  const [status, setStatus] = useState<"" | EntryStatus>("");
-  const [order, setOrder] = useState<string>(ORDERS[0].value);
+  const { q: query, status, order } = listFilters(search, ORDER_VALUES);
+  const [q, setQ] = useState(query);
   const [list, setList] = useState<ListState>({ items: [], cursor: undefined, loading: true, error: "" });
   const filtered = useRef(false);
   // Bumped by every fresh load, so a "Load more" answer for older filters is dropped.
@@ -52,11 +52,21 @@ export function EntryList({ type }: { type: string }) {
     setNotice(null);
   }, [notice, setNotice]);
 
+  // From the live URL, not this render's filters: the search delay can end after another change.
+  const setFilters = (next: Partial<ListFilters>) =>
+    setSearch(listSearch({ ...listFilters(window.location.search, ORDER_VALUES), ...next }, ORDER_VALUES));
+
   // Search waits for a pause in typing.
   useEffect(() => {
-    const t = setTimeout(() => setQuery(q.trim()), SEARCH_DELAY_MS);
+    const t = setTimeout(() => setFilters({ q: q.trim() }), SEARCH_DELAY_MS);
     return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q]);
+
+  // The URL changed under the box (Back, or a link to the bare list): follow it.
+  useEffect(() => {
+    setQ((cur) => (cur.trim() === query ? cur : query));
+  }, [query]);
 
   useEffect(() => {
     let live = true;
@@ -100,7 +110,7 @@ export function EntryList({ type }: { type: string }) {
       </div>
       {shownNotice && <p className="gp-admin__notice">{shownNotice}</p>}
       <search className="gp-admin__filters">
-        <form onSubmit={(e) => { e.preventDefault(); filtered.current = true; setQuery(q.trim()); }}>
+        <form onSubmit={(e) => { e.preventDefault(); filtered.current = true; setFilters({ q: q.trim() }); }}>
           <div className="gp-field">
             <label htmlFor={ids.q}>Search titles</label>
             <input id={ids.q} type="search" className="gp-input" value={q} autoComplete="off" spellCheck={false}
@@ -108,7 +118,7 @@ export function EntryList({ type }: { type: string }) {
           </div>
           <div className="gp-field">
             <label htmlFor={ids.status}>Status</label>
-            <select id={ids.status} className="gp-select" value={status} onChange={(e) => changed(setStatus)(e.target.value as "" | EntryStatus)}>
+            <select id={ids.status} className="gp-select" value={status} onChange={(e) => changed(setFilters)({ status: e.target.value as "" | EntryStatus })}>
               <option value="">Any</option>
               <option value="draft">Draft</option>
               <option value="published">Published</option>
@@ -116,7 +126,7 @@ export function EntryList({ type }: { type: string }) {
           </div>
           <div className="gp-field">
             <label htmlFor={ids.order}>Order</label>
-            <select id={ids.order} className="gp-select" value={order} onChange={(e) => changed(setOrder)(e.target.value)}>
+            <select id={ids.order} className="gp-select" value={order} onChange={(e) => changed(setFilters)({ order: e.target.value })}>
               {ORDERS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
             </select>
           </div>

@@ -28,6 +28,13 @@ const defaultLeaveMessage = "You have unsaved changes. Leave and lose them?";
 export interface RouterValue {
   /** The current path, relative to the base ("/" at the admin's home). */
   path: string;
+  /** The current query string, "" or "?…" (a list's filters live here). */
+  search: string;
+  /**
+   * Replaces the current entry's query string ("" or "?…"): no leave guard,
+   * no new history entry, no focus or scroll change. Back returns to it.
+   */
+  setSearch(search: string): void;
   /** Goes to a relative path, asking the leave guard first. */
   navigate(to: string, options?: NavigateOptions): void;
   /** The absolute URL path of a relative one, for hrefs. */
@@ -50,6 +57,7 @@ const RouterContext = createContext<RouterValue | null>(null);
 export function RouterProvider({ base, children }: { base: string; children: ReactNode }) {
   const current = () => appPath(base, window.location.pathname) ?? "/";
   const [path, setPath] = useState(current);
+  const [search, setSearchState] = useState(() => window.location.search);
   const guard = useRef<string | null>(null);
   const settleStep = useRef<(() => Promise<Settled>) | null>(null);
   /** Bumped by each navigation, so only the latest one waiting on a settle step goes. */
@@ -85,7 +93,15 @@ export function RouterProvider({ base, children }: { base: string; children: Rea
     focusPending.current = true;
     if (!options.replace) window.scrollTo(0, 0);
     setPath(current());
+    setSearchState(window.location.search);
   };
+
+  const setSearch = useCallback((next: string) => {
+    if (next === window.location.search) return;
+    window.history.replaceState(window.history.state, "", window.location.pathname + next + window.location.hash);
+    shown.current = window.location.href;
+    setSearchState(window.location.search);
+  }, []);
 
   useEffect(() => {
     const onPop = () => {
@@ -102,6 +118,7 @@ export function RouterProvider({ base, children }: { base: string; children: Rea
       shown.current = href;
       focusPending.current = true;
       setPath(current());
+      setSearchState(window.location.search);
     };
     const onUnload = (e: BeforeUnloadEvent) => {
       if (guard.current === null) return;
@@ -119,6 +136,8 @@ export function RouterProvider({ base, children }: { base: string; children: Rea
 
   const value = useMemo<RouterValue>(() => ({
     path,
+    search,
+    setSearch,
     navigate,
     href: (to) => absolutePath(base, to),
     onClick(e) {
@@ -141,7 +160,7 @@ export function RouterProvider({ base, children }: { base: string; children: Rea
       focusPending.current = false;
       return p;
     },
-  }), [path, navigate, base]);
+  }), [path, search, setSearch, navigate, base]);
 
   return <RouterContext.Provider value={value}>{children}</RouterContext.Provider>;
 }

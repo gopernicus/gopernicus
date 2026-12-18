@@ -54,12 +54,20 @@
     .gp-admin__nav { border-inline-end: 1px solid var(--gp-border); border-block-end: 0; }
   }
   .gp-admin__nav { padding: 1rem; border-block-end: 1px solid var(--gp-border); }
+  .gp-admin__nav-group {
+    margin: 0 0 0.25rem; padding-inline: 0.75rem; font-size: 0.75rem; font-weight: 600;
+    letter-spacing: 0.04em; text-transform: uppercase; color: var(--gp-muted);
+  }
   .gp-admin__nav ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.125rem; }
   .gp-admin__nav a { display: block; padding: 0.375rem 0.75rem; border-radius: var(--gp-radius); text-decoration: none; color: var(--gp-text); }
   .gp-admin__nav a:hover { background: color-mix(in oklab, var(--gp-accent) 8%, transparent); }
   .gp-admin__nav a[aria-current="page"] {
     background: color-mix(in oklab, var(--gp-accent) 14%, transparent); font-weight: 600;
     box-shadow: inset 3px 0 0 var(--gp-accent);
+  }
+  @media (forced-colors: active) {
+    /* Forced colors drop the background and shadow: mark the current item with a border. */
+    .gp-admin__nav a[aria-current="page"] { border-inline-start: 3px solid CanvasText; padding-inline-start: calc(0.75rem - 3px); }
   }
   .gp-admin__main { padding: 1.25rem; min-inline-size: 0; }
 

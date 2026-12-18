@@ -57,9 +57,10 @@ test("list, create, edit every kind, save, publish, field error, delete", async 
   await expect(heading(page, "Content")).toBeVisible();
   await expect(page).toHaveTitle("Content · Acme admin");
   await expectAxeClean(page);
-  await page.getByRole("navigation", { name: "Content" }).getByRole("link", { name: "Showcases" }).click();
+  await page.getByRole("navigation", { name: "Admin" }).getByRole("link", { name: "Showcases" }).click();
   await expect(heading(page, "Showcases")).toBeFocused();
   await expect(page.getByRole("link", { name: "Showcases" })).toHaveAttribute("aria-current", "page");
+  await expect(page.locator('[aria-current="page"]')).toHaveCount(1);
   await expectAxeClean(page);
 
   // Create from a title alone.
@@ -70,7 +71,7 @@ test("list, create, edit every kind, save, publish, field error, delete", async 
   await page.getByLabel("Title").fill(title);
   await page.getByRole("button", { name: "Create showcase" }).click();
   await expect(heading(page, title)).toBeVisible();
-  await expect(page).toHaveURL(/\/studio\/showcase\/[^/]+$/);
+  await expect(page).toHaveURL(/\/studio\/content\/showcase\/[^/]+$/);
   const editorUrl = page.url();
   await expectAxeClean(page);
 
@@ -183,7 +184,7 @@ test("list, create, edit every kind, save, publish, field error, delete", async 
 
   // A server-side field error lands on its editor: an empty required question
   // inside a new FAQ item, refused at publish.
-  await open(page, `/showcase/${id}`);
+  await open(page, `/content/showcase/${id}`);
   await expect(heading(page, title)).toBeVisible();
   await faq.getByRole("button", { name: "Add faq item" }).click();
   await page.getByRole("button", { name: "Publish", exact: true }).click();
@@ -217,7 +218,7 @@ test("list, create, edit every kind, save, publish, field error, delete", async 
 test("create shows a taken slug on the title field", async ({ page }, info) => {
   const title = `Taken ${unique(info)}`;
   await apiPost(page, "/entries", { type: "article", title });
-  await open(page, "/article/new");
+  await open(page, "/content/article/new");
   const input = page.getByLabel("Title");
   await input.fill(title);
   await page.getByRole("button", { name: "Create article" }).click();
@@ -234,7 +235,7 @@ test("list: search, status filter, order and load more", async ({ page }, info) 
   for (let i = 0; i < 23; i++) {
     await apiPost(page, "/entries", { type: "article", title: `${run} ${String(i).padStart(2, "0")}`, status: i % 4 === 0 ? "published" : "draft" });
   }
-  await open(page, "/article");
+  await open(page, "/content/article");
   await expect(heading(page, "Articles")).toBeVisible();
   // The search runs after a pause in typing; wait for its answer (the
   // unfiltered first page looks the same: these are the newest articles).
@@ -255,6 +256,17 @@ test("list: search, status filter, order and load more", async ({ page }, info) 
   await page.getByLabel("Status").selectOption("published");
   await expect(rows).toHaveCount(6);
   for (const s of await rows.locator(".gp-admin__status").allTextContents()) expect(s).toBe("Published");
+
+  // The filters live in the URL, so Back from an entry restores the list.
+  await expect(page).toHaveURL((u) => u.pathname === "/studio/content/article" && u.searchParams.get("q") === run && u.searchParams.get("status") === "published");
+  await rows.first().getByRole("link").click();
+  await expect(heading(page, `${run} 20`)).toBeVisible();
+  await page.goBack();
+  await expect(heading(page, "Articles")).toBeVisible();
+  await expect(page.getByLabel("Search titles")).toHaveValue(run);
+  await expect(page.getByLabel("Status")).toHaveValue("published");
+  await expect(rows).toHaveCount(6);
+  await expect(rows.first().getByRole("link")).toHaveText(`${run} 20`);
 
   await page.getByLabel("Status").selectOption("");
   await page.getByLabel("Order").selectOption("created_at:asc");
@@ -278,7 +290,7 @@ test("keyboard only: create, save, publish and delete an article", async ({ page
   };
   const title = `Keys ${unique(info)}`;
 
-  await open(page, "/article");
+  await open(page, "/content/article");
   await expect(heading(page, "Articles")).toBeVisible();
   await tabTo(page.getByRole("link", { name: "New article" }));
   await page.keyboard.press("Enter");
@@ -314,7 +326,7 @@ test("edits autosave can't save are guarded, and unknown paths are Not found", a
   await page.route(`**${API}/entries/${entry.id}/draft`, (route) => route.request().method() === "PUT"
     ? route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ message: "unavailable" }) })
     : route.fallback());
-  await open(page, `/page/${entry.id}`);
+  await open(page, `/content/page/${entry.id}`);
   await expect(page.getByRole("button", { name: "Choose parent" })).toBeVisible();
   await expect(page.getByLabel("Menu order")).toHaveValue("0");
   await page.locator("#gp-entry-title").fill("Changed");
@@ -324,39 +336,46 @@ test("edits autosave can't save are guarded, and unknown paths are Not found", a
   // Leaving through an in-app link tries the save once more, then asks
   // because it failed; dismissing stays.
   let asked = page.waitForEvent("dialog");
-  await page.getByRole("navigation", { name: "Content" }).getByRole("link", { name: "Articles" }).click();
+  await page.getByRole("navigation", { name: "Admin" }).getByRole("link", { name: "Articles" }).click();
   await (await asked).dismiss();
-  await expect(page).toHaveURL(new RegExp(`/studio/page/${entry.id}$`));
+  await expect(page).toHaveURL(new RegExp(`/studio/content/page/${entry.id}$`));
   await expect(page.locator("#gp-entry-title")).toHaveValue("Changed");
   asked = page.waitForEvent("dialog");
-  await page.getByRole("navigation", { name: "Content" }).getByRole("link", { name: "Articles" }).click();
+  await page.getByRole("navigation", { name: "Admin" }).getByRole("link", { name: "Articles" }).click();
   await (await asked).accept();
   await expect(heading(page, "Articles")).toBeVisible();
   // The last save on the way out failed too, and the list says so.
   await expect(page.locator(".gp-admin__notice")).toHaveText("Your last changes to “Changed” weren't saved. Open it to review.");
 
   // Back asks too: dismissing keeps the editor, its edits and its URL.
-  await open(page, "/page");
+  await open(page, "/content/page");
   await page.getByRole("link", { name: guarded, exact: true }).click();
-  await expect(page).toHaveURL(new RegExp(`/studio/page/${entry.id}$`));
+  await expect(page).toHaveURL(new RegExp(`/studio/content/page/${entry.id}$`));
   await page.locator("#gp-entry-title").fill("Changed again");
   await expect(page.getByTestId("editor-state")).toHaveText("Couldn't save — retrying");
   const types: string[] = [];
   page.once("dialog", (d) => { types.push(d.type()); void d.dismiss(); });
   await page.goBack();
   await expect.poll(() => types).toEqual(["confirm"]);
-  await expect(page).toHaveURL(new RegExp(`/studio/page/${entry.id}$`));
+  await expect(page).toHaveURL(new RegExp(`/studio/content/page/${entry.id}$`));
   await expect(page.locator("#gp-entry-title")).toHaveValue("Changed again");
   await expect(page.getByTestId("editor-state")).toHaveText("Couldn't save — retrying");
   page.once("dialog", (d) => void d.accept());
   await page.goBack();
   await expect(heading(page, "Pages")).toBeVisible();
-  await expect(page).toHaveURL(/\/studio\/page$/);
+  await expect(page).toHaveURL(/\/studio\/content\/page$/);
 
   await open(page, "/nothing/here/at/all");
   await expect(heading(page, "Not found")).toBeVisible();
   await expectAxeClean(page);
-  await open(page, `/page/no-such-entry`);
+  // The old /{type} paths, with no redirect, and screens not built yet.
+  for (const path of ["/page", `/page/${entry.id}`, "/media", "/settings/page"]) {
+    await open(page, path);
+    await expect(heading(page, "Not found")).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`/studio${path}$`));
+  }
+  await expect(page.getByRole("navigation", { name: "Admin" }).getByRole("link", { name: "Media" })).toHaveCount(0);
+  await open(page, `/content/page/no-such-entry`);
   await expect(heading(page, "Entry not found")).toBeVisible();
   await expectNoCspViolations(page);
 });
@@ -364,7 +383,7 @@ test("edits autosave can't save are guarded, and unknown paths are Not found", a
 test("a 401 on autosave keeps the edits, offers sign-in in a new tab, and retries", async ({ page }, info) => {
   const title = `Session ${unique(info)}`;
   const entry = await apiPost<{ id: string }>(page, "/entries", { type: "article", title });
-  await open(page, `/article/${entry.id}`);
+  await open(page, `/content/article/${entry.id}`);
   await expect(heading(page, title)).toBeVisible();
   const draft = `**${API}/entries/${entry.id}/draft`;
   await page.route(draft, (route) => route.request().method() === "PUT"
@@ -377,7 +396,7 @@ test("a 401 on autosave keeps the edits, offers sign-in in a new tab, and retrie
   const signIn = alert.getByRole("link", { name: "Sign in (opens a new tab)" });
   await expect(signIn).toHaveAttribute("target", "_blank");
   await expect(signIn).toHaveAttribute("rel", "noopener");
-  await expect(signIn).toHaveAttribute("href", `/login?return_to=${encodeURIComponent(`/studio/article/${entry.id}`)}`);
+  await expect(signIn).toHaveAttribute("href", `/login?return_to=${encodeURIComponent(`/studio/content/article/${entry.id}`)}`);
   // Still on the editor, edits intact and still guarded.
   await expect(heading(page, title)).toBeVisible();
   await expect(page.locator("#gp-entry-excerpt")).toHaveValue("Kept through a lapsed session.");
@@ -396,7 +415,7 @@ test("a 401 on autosave keeps the edits, offers sign-in in a new tab, and retrie
 test("autosave: the draft survives a reload, the preview shows it, and leaving saves", async ({ page }, info) => {
   const title = `Autosaved ${unique(info)}`;
   const entry = await apiPost<{ id: string; slug: string }>(page, "/entries", { type: "article", title, status: "published" });
-  await open(page, `/article/${entry.id}`);
+  await open(page, `/content/article/${entry.id}`);
   await expect(heading(page, title)).toBeVisible();
   await expect(page.getByRole("button", { name: "Save", exact: true })).toHaveCount(0);
 
@@ -434,7 +453,7 @@ test("autosave: the draft survives a reload, the preview shows it, and leaving s
   let asked = false;
   page.once("dialog", (d) => { asked = true; void d.dismiss(); });
   await page.locator("#gp-entry-excerpt").fill("Saved on the way out.");
-  await page.getByRole("navigation", { name: "Content" }).getByRole("link", { name: "Articles" }).click();
+  await page.getByRole("navigation", { name: "Admin" }).getByRole("link", { name: "Articles" }).click();
   await expect(heading(page, "Articles")).toBeVisible();
   expect(asked).toBe(false);
   await expect.poll(async () => (await (await page.request.get(`${API}/entries/${entry.id}/draft`)).json()).excerpt).toBe("Saved on the way out.");
@@ -444,13 +463,13 @@ test("autosave: the draft survives a reload, the preview shows it, and leaving s
 test("a save from another tab opens the stale dialog, which shows this tab's values and loads the latest", async ({ page, browser }, info) => {
   const title = `Contended ${unique(info)}`;
   const entry = await apiPost<{ id: string }>(page, "/entries", { type: "article", title, status: "published" });
-  await open(page, `/article/${entry.id}`);
+  await open(page, `/content/article/${entry.id}`);
   await expect(heading(page, title)).toBeVisible();
 
   // Another tab (its own browser context) opens the entry and autosaves.
   const other = await browser.newContext({ baseURL: info.project.use.baseURL ?? "" });
   const tab2 = await other.newPage();
-  await tab2.goto(`/studio/article/${entry.id}`);
+  await tab2.goto(`/studio/content/article/${entry.id}`);
   await tab2.locator("#gp-entry-title").fill(`${title} from tab 2`);
   await tab2.locator("#gp-entry-body").click();
   await tab2.keyboard.type("Body from tab 2.");
@@ -516,7 +535,7 @@ test("a save from another tab opens the stale dialog, which shows this tab's val
 test("Discard changes deletes the draft and shows the live entry", async ({ page }, info) => {
   const title = `Discarded ${unique(info)}`;
   const entry = await apiPost<{ id: string }>(page, "/entries", { type: "article", title, status: "published" });
-  await open(page, `/article/${entry.id}`);
+  await open(page, `/content/article/${entry.id}`);
   await expect(heading(page, title)).toBeVisible();
   await expect(page.getByRole("button", { name: "Discard changes" })).toHaveCount(0);
 
@@ -554,7 +573,7 @@ test("a refused autosave is sent once, shows the field error and leaves focus wh
         message: "validation failed", code: "validation_failed", fields: [{ field: "title", message: "Title is too long." }] }) })
     : route.fallback());
   const puts = countDraftPuts(page, entry.id);
-  await open(page, `/article/${entry.id}`);
+  await open(page, `/content/article/${entry.id}`);
   await expect(heading(page, title)).toBeVisible();
   await expect(page.getByTestId("editor-state")).toHaveText("Changes save automatically as a draft.");
 
@@ -581,7 +600,7 @@ test("a failing autosave backs off: a few PUTs over 20 seconds, not one every 2"
     ? route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ message: "unavailable" }) })
     : route.fallback());
   const puts = countDraftPuts(page, entry.id);
-  await open(page, `/article/${entry.id}`);
+  await open(page, `/content/article/${entry.id}`);
   await page.locator("#gp-entry-excerpt").fill("Never lands.");
   await expect(page.getByTestId("editor-state")).toHaveText("Couldn't save — retrying");
   await page.waitForTimeout(20_000);
@@ -602,7 +621,7 @@ test("an edit made while a save is in flight gets its own save; both land in the
     }
     await route.fallback();
   });
-  await open(page, `/article/${entry.id}`);
+  await open(page, `/content/article/${entry.id}`);
   const state = page.getByTestId("editor-state");
   await page.locator("#gp-entry-title").fill("First edit");
   await expect(state).toHaveText("Saving…");
@@ -627,7 +646,7 @@ test("an edit typed while Publish is in flight is not stale: it becomes a new dr
     await held;
     await route.fallback();
   });
-  await open(page, `/article/${entry.id}`);
+  await open(page, `/content/article/${entry.id}`);
   const state = page.getByTestId("editor-state");
   await page.locator("#gp-entry-title").fill(`${title} v2`);
   await page.getByRole("button", { name: "Publish", exact: true }).click();
@@ -656,7 +675,7 @@ test("a clean load sends no PUT, rich text included, and a live entry with no dr
   ] };
   const entry = await apiPost<{ id: string }>(page, "/entries", { type: "article", title, status: "published", body });
   const puts = countDraftPuts(page, entry.id);
-  await open(page, `/article/${entry.id}`);
+  await open(page, `/content/article/${entry.id}`);
   await expect(page.locator("#gp-entry-body")).toContainText("Some bold words.");
   await page.waitForTimeout(4_000);
   expect(puts.n).toBe(0);
@@ -668,7 +687,7 @@ test("at 1600 px the preview sits beside an editor that keeps its sidebar", asyn
   await page.setViewportSize({ width: 1600, height: 900 });
   const title = `Wide ${unique(info)}`;
   const entry = await apiPost<{ id: string }>(page, "/entries", { type: "article", title });
-  await open(page, `/article/${entry.id}`);
+  await open(page, `/content/article/${entry.id}`);
   await expect(heading(page, title)).toBeVisible();
   await page.getByRole("button", { name: "Preview", exact: true }).click();
   const pane = page.locator("#gp-preview");

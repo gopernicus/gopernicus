@@ -66,9 +66,33 @@ createAdmin({ basePath: "/admin", loginUrl: "/login" }).mount(document.getElemen
   `loginUrl` is set) opens in a new tab so the editor can retry.
 - A 403 is never a login: on start-up it is a "You don't have access" screen,
   on an action its message shows in place.
-- Content-type slugs `api` and `preview` are reserved under the admin: the
-  cms serves its own routes at `{basePath}/api` and `{basePath}/preview`, so
-  the admin cannot show a list for a type with either slug.
+- The cms serves its own routes at `{basePath}/api` and `{basePath}/preview`.
+  Content types live under `/content` and `/settings`, so any type slug works
+  beside them and beside the fixed screens.
+
+### Screens
+
+Paths are relative to `basePath`. A screen not built yet has no navigation
+item and its path shows Not found; the path is reserved all the same. Paths
+outside this table (including the pre-`/content` `/{type}` paths) show Not
+found, with no redirect.
+
+| Path | Screen |
+|---|---|
+| `/` | Home: every content type, with its list and a new entry |
+| `/content/{type}` | The type's entries: search (`q`), status and order, kept in the URL query so Back restores them; "Load more" |
+| `/content/{type}/new` | Create an entry from a title |
+| `/content/{type}/{id}` | The entry editor: autosave, Publish, preview, delete |
+| `/settings/{type}` | A singleton type's settings (reserved; not built) |
+| `/media` | Media library (reserved; not built) |
+| `/tags` | Tags (reserved; not built) |
+| `/menus`, `/menus/{id}` | Menus (reserved; not built) |
+| `/inquiries`, `/inquiries/{id}` | Inquiries (reserved; not built) |
+| `/plugins/{name}/…` | Plugin screens (reserved) |
+
+The navigation groups the screens: Content (the non-singleton types), then
+Settings (the singleton types), Media, Tags, Menus and Inquiries as each
+screen is built. The current item carries `aria-current="page"`.
 
 ## Browser tests
 
