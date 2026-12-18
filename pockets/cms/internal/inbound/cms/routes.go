@@ -115,11 +115,12 @@ func Mount(r pockets.RouteRegistrar, d Deps, views Views, cache cacher.Storer, p
 	// Public home.
 	r.Handle("GET", "/{$}", pub.Home, pubMW...)
 
-	// Registry-driven content routes. One generic admin CRUD set per type, plus a
-	// public single route per routable type (hierarchical types flat at the root,
-	// the rest under their plural). Only one flat (hierarchical, no RoutePrefix)
-	// type can own the root "/{slug}" pattern; a second would need a RoutePrefix.
-	rootFlatClaimed := false
+	// Registry-driven content routes. One generic admin CRUD set per type, a
+	// literal GET /{base}/{slug} per prefixed routable type, and one GET /{slug}
+	// serving every type at the site root (slugs are unique across types).
+	// Never a wildcard /{prefix}/{slug}: it can conflict with a host pattern
+	// such as GET /api/{path...} and panic the mux.
+	rootTypes := false
 	for _, t := range d.Registry.Types() {
 		t := t
 		base := "/" + t.AdminBase()
@@ -135,13 +136,15 @@ func Mount(r pockets.RouteRegistrar, d Deps, views Views, cache cacher.Storer, p
 		if !t.Routable {
 			continue
 		}
-		single := func(w http.ResponseWriter, req *http.Request) { pub.Single(w, req, t) }
-		if pb := t.PublicBase(); pb != "" {
-			r.Handle("GET", "/"+pb+"/{slug}", single, pubMW...)
-		} else if !rootFlatClaimed {
-			r.Handle("GET", "/{slug}", single, pubMW...)
-			rootFlatClaimed = true
+		pb := t.PublicBase()
+		if pb == "" {
+			rootTypes = true
+			continue
 		}
+		r.Handle("GET", "/"+pb+"/{slug}", func(w http.ResponseWriter, req *http.Request) { pub.Single(w, req, t) }, pubMW...)
+	}
+	if rootTypes {
+		r.Handle("GET", "/{slug}", pub.Root, pubMW...)
 	}
 
 	// Taxonomy admin.

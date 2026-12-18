@@ -51,6 +51,13 @@ const (
 	inquiriesCreatedAtIndexFile = "0022_inquiries_created_at.sql"
 )
 
+// entriesSlugIndex is the REQUIRED unique index 0026 creates: slugs are
+// unique across every content type, and StatusCheck fails when it is absent.
+const (
+	entriesSlugIndex     = "idx_entries_slug"
+	entriesSlugIndexFile = "0026_entries_slug_unique.sql"
+)
+
 // probeTables is the inventory StatusCheck verifies — every table this store
 // reads or writes.
 var probeTables = []string{
@@ -124,6 +131,9 @@ func Repositories(db *pgxdb.DB, opts ...Option) cms.Repositories {
 // instead of quietly using the host's own tables. Repositories itself stays
 // probe-less; call this once, pre-boot, with the same options.
 //
+// The slug index 0026 creates is required: without it two content types could
+// hold the same slug, so StatusCheck fails naming the index and the file.
+//
 // The retention index 0022 creates is admitted, not required: when it is
 // absent StatusCheck logs one WARN through slog's default logger
 // (index_missing=idx_inquiries_created_at file=0022_inquiries_created_at.sql)
@@ -137,6 +147,11 @@ func StatusCheck(ctx context.Context, db *pgxdb.DB, opts ...Option) error {
 			return fmt.Errorf("cms store: %s table missing — apply the %q migrations before boot: %w",
 				name, migrationSource, err)
 		}
+	}
+	slugIndex := cfg.schema.Table(entriesSlugIndex)
+	if err := pgxdb.ProbeTable(ctx, db, slugIndex); err != nil {
+		return fmt.Errorf("cms store: %s index missing — apply %s (the %q migrations) before boot: %w",
+			slugIndex, entriesSlugIndexFile, migrationSource, err)
 	}
 	index := cfg.schema.Table(inquiriesCreatedAtIndex)
 	switch err := pgxdb.ProbeTable(ctx, db, index); {

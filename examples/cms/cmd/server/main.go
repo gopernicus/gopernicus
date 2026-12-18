@@ -19,6 +19,7 @@ import (
 	"github.com/gopernicus/gopernicus/integrations/tracing/otel"
 	"github.com/gopernicus/gopernicus/pockets"
 	"github.com/gopernicus/gopernicus/pockets/cms"
+	"github.com/gopernicus/gopernicus/pockets/cms/domain/content"
 	cmsturso "github.com/gopernicus/gopernicus/pockets/cms/stores/turso"
 	cmsgoth "github.com/gopernicus/gopernicus/pockets/cms/views/goth"
 	"github.com/gopernicus/gopernicus/sdk"
@@ -43,6 +44,12 @@ import (
 // fingerprinted assets (the admin pages' stylesheet) under. The bundle pins the
 // same path so the emitted stylesheet href and the asset route agree.
 const gothAssetBasePath = "/assets/goth"
+
+// postType is a second type at the site root beside the seeded page: posts and
+// pages share /{slug}, and slugs are unique across both.
+var postType = content.ContentType{
+	Slug: "post", Singular: "Post", Plural: "Posts", Routable: true, RoutePrefix: content.RootPrefix,
+}
 
 func main() {
 	// The runtime mode comes from the process environment only; .env is loaded
@@ -192,11 +199,14 @@ func run(ctx context.Context, log *slog.Logger, mode environment.Mode) error {
 		Views:     cmsViews,  // the admin pages (ui/goth)
 		Theme:     siteTheme, // the public site (host-owned theme)
 		SiteName:  "ACME",
+		Types:     []content.ContentType{postType},
 		Blobs:     diskStore,
 		Cache:     cacher.NewMemory(), // in-memory public-page cache; redis later
 		Mailer:    sender,
 		MailFrom:  "cms@localhost",
 		ContactTo: "ops@localhost",
+		// The host's own route beside the site: no entry may take its slug.
+		ReservedSlugs: []string{"healthz"},
 		// Demo posture: this host has no identity pocket, so the admin surface is
 		// mounted ungated by acknowledgement — development only, refused in
 		// production. A real host passes an authorizing AdminMiddleware instead.

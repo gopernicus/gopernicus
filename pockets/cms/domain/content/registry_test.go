@@ -62,11 +62,43 @@ func TestRegistry_RegisterValidation(t *testing.T) {
 		{"bad kind", ContentType{Slug: "x", Singular: "X", Plural: "Xs", Fields: []FieldDef{{Key: "f", Kind: "bogus"}}}},
 		{"relation no relto", ContentType{Slug: "x", Singular: "X", Plural: "Xs", Fields: []FieldDef{{Key: "f", Kind: KindRelation}}}},
 		{"dup field", ContentType{Slug: "x", Singular: "X", Plural: "Xs", Fields: []FieldDef{{Key: "f", Kind: KindText}, {Key: "f", Kind: KindText}}}},
+		{"two segment prefix", ContentType{Slug: "x", Singular: "X", Plural: "Xs", Routable: true, RoutePrefix: "a/b"}},
+		{"slashed prefix", ContentType{Slug: "x", Singular: "X", Plural: "Xs", Routable: true, RoutePrefix: "/x"}},
+		{"upper prefix", ContentType{Slug: "x", Singular: "X", Plural: "Xs", Routable: true, RoutePrefix: "Showcase"}},
+		{"spaced prefix", ContentType{Slug: "x", Singular: "X", Plural: "Xs", Routable: true, RoutePrefix: "show case"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if err := r.Register(tt.ct); !errors.Is(err, sdk.ErrInvalidInput) {
 				t.Fatalf("Register err = %v, want ErrInvalidInput", err)
+			}
+		})
+	}
+}
+
+func TestContentType_PublicPath(t *testing.T) {
+	r := NewRegistry()
+	for _, tt := range []struct {
+		name string
+		ct   ContentType
+		base string
+		path string
+	}{
+		{"plural default", ContentType{Slug: "article", Singular: "Article", Plural: "Articles", Routable: true}, "articles", "/articles/hello"},
+		{"hierarchical default", ContentType{Slug: "page", Singular: "Page", Plural: "Pages", Routable: true, Hierarchical: true}, "", "/hello"},
+		{"prefix", ContentType{Slug: "showcase", Singular: "Showcase", Plural: "Showcases", Routable: true, RoutePrefix: "showcase"}, "showcase", "/showcase/hello"},
+		{"root", ContentType{Slug: "post", Singular: "Post", Plural: "Posts", Routable: true, RoutePrefix: RootPrefix}, "", "/hello"},
+		{"hierarchical prefixed", ContentType{Slug: "doc", Singular: "Doc", Plural: "Docs", Routable: true, Hierarchical: true, RoutePrefix: "docs_v2"}, "docs_v2", "/docs_v2/hello"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := r.Register(tt.ct); err != nil {
+				t.Fatalf("Register: %v", err)
+			}
+			if got := tt.ct.PublicBase(); got != tt.base {
+				t.Errorf("PublicBase = %q, want %q", got, tt.base)
+			}
+			if got := PublicPath(tt.ct, "hello"); got != tt.path {
+				t.Errorf("PublicPath = %q, want %q", got, tt.path)
 			}
 		})
 	}

@@ -56,7 +56,7 @@ func (m *memEntries) Create(_ context.Context, e content.Entry) (content.Entry, 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, x := range m.byID {
-		if x.Type == e.Type && x.Slug == e.Slug {
+		if x.Slug == e.Slug {
 			return content.Entry{}, sdk.ErrAlreadyExists
 		}
 	}
@@ -71,7 +71,7 @@ func (m *memEntries) Update(_ context.Context, id string, e content.Entry) (cont
 		return content.Entry{}, sdk.ErrNotFound
 	}
 	for xid, x := range m.byID {
-		if xid != id && x.Type == e.Type && x.Slug == e.Slug {
+		if xid != id && x.Slug == e.Slug {
 			return content.Entry{}, sdk.ErrAlreadyExists
 		}
 	}
@@ -102,11 +102,11 @@ func (m *memEntries) GetMany(_ context.Context, ids []string) (map[string]conten
 	return out, nil
 }
 
-func (m *memEntries) GetBySlug(_ context.Context, typ, slug string) (content.Entry, error) {
+func (m *memEntries) GetBySlug(_ context.Context, slug string) (content.Entry, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, e := range m.byID {
-		if e.Type == typ && e.Slug == slug {
+		if e.Slug == slug {
 			return e, nil
 		}
 	}
@@ -464,9 +464,21 @@ func TestEntrySlug(t *testing.T) {
 	if code := call(t, h, "PUT", Prefix+"/entries/"+a.ID, `{"title":"x","slug":"!!!","template":"default"}`, &out); code != http.StatusBadRequest {
 		t.Errorf("unsluggable slug: %d, want 400 (%v)", code, out)
 	}
-	if code := call(t, h, "PUT", Prefix+"/entries/"+a.ID, `{"title":"x","slug":"taken-slug","template":"default"}`, &out); code != http.StatusConflict {
-		t.Errorf("taken slug: %d, want 409 (%v)", code, out)
+	if code := call(t, h, "PUT", Prefix+"/entries/"+a.ID, `{"title":"x","slug":"taken-slug","template":"default"}`, &out); code != http.StatusBadRequest || !hasFieldCode(out, "slug", content.CodeSlugInUse) {
+		t.Errorf("taken slug: %d, want 400 with slug %s (%v)", code, content.CodeSlugInUse, out)
 	}
+}
+
+// hasFieldCode reports whether an error body refuses field with code.
+func hasFieldCode(body map[string]any, field, code string) bool {
+	fields, _ := body["fields"].([]any)
+	for _, f := range fields {
+		m, _ := f.(map[string]any)
+		if m["field"] == field && m["code"] == code {
+			return true
+		}
+	}
+	return false
 }
 
 func TestEntryRefusals(t *testing.T) {

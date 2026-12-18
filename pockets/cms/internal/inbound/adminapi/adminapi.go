@@ -51,7 +51,7 @@ const (
 	// ContractVersion is the admin API contract the schema endpoint reports.
 	// Admin clients check it at startup: a major mismatch blocks, a minor
 	// drift warns.
-	ContractVersion = "0.3"
+	ContractVersion = "0.4"
 
 	// maxEntryBodyBytes bounds an entry write's JSON. The registry caps each
 	// field value at content.MaxFieldValueBytes; this leaves room for several.

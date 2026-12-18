@@ -105,8 +105,8 @@ func (h *PublicHandlers) Home(w http.ResponseWriter, r *http.Request) {
 	h.render(w, r, p)
 }
 
-// Single renders one published entry of ct by slug. Drafts and missing entries
-// are 404.
+// Single renders one published entry of ct (a prefixed type) by slug. Drafts,
+// missing entries and entries of another type are 404.
 func (h *PublicHandlers) Single(w http.ResponseWriter, r *http.Request, ct content.ContentType) {
 	e, err := h.svc.GetBySlug(r.Context(), ct.Slug, r.PathValue("slug"))
 	if err != nil {
@@ -117,6 +117,28 @@ func (h *PublicHandlers) Single(w http.ResponseWriter, r *http.Request, ct conte
 		h.notFound(w, r)
 		return
 	}
+	h.single(w, r, ct, e)
+}
+
+// Root renders one published entry at the site root (/{slug}), whatever its
+// type, provided that type is routable at the root. Drafts, missing entries
+// and entries of a prefixed or unroutable type are 404.
+func (h *PublicHandlers) Root(w http.ResponseWriter, r *http.Request) {
+	e, err := h.svc.GetBySlugAnyType(r.Context(), r.PathValue("slug"))
+	if err != nil {
+		h.renderError(w, r, err)
+		return
+	}
+	ct, ok := h.registry.Type(e.Type)
+	if !ok || !ct.Routable || ct.PublicBase() != "" || e.Status != content.StatusPublished {
+		h.notFound(w, r)
+		return
+	}
+	h.single(w, r, ct, e)
+}
+
+// single renders e, a published entry of ct.
+func (h *PublicHandlers) single(w http.ResponseWriter, r *http.Request, ct content.ContentType, e content.Entry) {
 	p := h.page(r, PageSingle)
 	p.Entry, p.Type = e, ct
 	p.SEO = entrySEO(p, ct, e)
@@ -224,14 +246,6 @@ func truncateRunes(s string, max int) string {
 	}
 	r := []rune(s)
 	return strings.TrimSpace(string(r[:max-1])) + "…"
-}
-
-// publicHref builds the public URL for an entry of ct with the given slug.
-func publicHref(ct content.ContentType, slug string) string {
-	if base := ct.PublicBase(); base != "" {
-		return "/" + base + "/" + slug
-	}
-	return "/" + slug
 }
 
 // lookup is the request-scoped Lookup: it loads on demand and memoizes, so a
@@ -367,7 +381,7 @@ func (l *lookup) URL(e content.Entry) string {
 	if !ok || !ct.Routable {
 		return ""
 	}
-	return publicHref(ct, e.Slug)
+	return content.PublicPath(ct, e.Slug)
 }
 
 func (l *lookup) Entry(id string) (content.Entry, bool) {

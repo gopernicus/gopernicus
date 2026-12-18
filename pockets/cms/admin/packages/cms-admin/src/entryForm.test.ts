@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Draft, Entry } from "@gopernicus/cms-client";
-import { adoptSaved, clearFieldErrors, docText, formFromEntry, inputFromForm, renderedSpine, routeErrors, sameForm, sentence, unsavedValues } from "./entryForm.ts";
+import { adoptSaved, clearFieldErrors, docText, formFromEntry, inputFromForm, renderedSpine, routeErrors, sameForm, sentence, titleSlug, unsavedValues } from "./entryForm.ts";
 
 const entry: Entry = {
   id: "e1", type: "page", slug: "about", title: "About", status: "published", excerpt: "", author: "ann",
@@ -123,4 +123,12 @@ test("adoptSaved takes the server's plain values unless the editor changed them 
   assert.equal(same.form, sent, "nothing to adopt keeps the form object");
   assert.equal(adoptSaved(sent, { ...sent, fields: { x: 1 } }, sent).adjusted, true);
   assert.equal(adoptSaved(sent, { ...sent, term_ids: [...sent.term_ids].reverse() }, sent).form, sent, "term order is not a difference");
+});
+
+test("titleSlug derives a slug as the server does", () => {
+  assert.equal(titleSlug("Spring Drive"), "spring-drive");
+  assert.equal(titleSlug("  Café Résumé!  "), "cafe-resume");
+  assert.equal(titleSlug("Straße -- 2027"), "strase-2027");
+  assert.equal(titleSlug("日本 Room 101"), "room-101");
+  assert.equal(titleSlug("!!!"), "");
 });

@@ -69,6 +69,12 @@ createAdmin({ basePath: "/admin", loginUrl: "/login" }).mount(document.getElemen
 - The cms serves its own routes at `{basePath}/api` and `{basePath}/preview`.
   Content types live under `/content` and `/settings`, so any type slug works
   beside them and beside the fixed screens.
+- Entry slugs are unique across every content type. A new entry whose
+  title's slug is taken or reserved is saved with a free `-2`, `-3`, … suffix,
+  and the editor says so by the slug field ("Saved as `x-2`"); a slug typed
+  into the editor that is taken or reserved is refused on the field. A draft
+  entry holds its slug as a published one does, and every singleton type's
+  slug is reserved.
 
 ### Screens
 

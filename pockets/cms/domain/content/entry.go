@@ -7,6 +7,15 @@ import (
 	"github.com/gopernicus/gopernicus/sdk"
 )
 
+// Slug refusal codes, carried by a write refused on the "slug" field. Slugs
+// are unique across every content type.
+const (
+	// CodeSlugInUse marks a slug another entry, of any type, already holds.
+	CodeSlugInUse = "already_in_use"
+	// CodeSlugReserved marks a slug a site route or a singleton type holds.
+	CodeSlugReserved = "reserved"
+)
+
 // Entry is the single dynamic content record on the frozen spine (plan §2/§3).
 // Every piece of content — Articles, Pages, and host-registered custom types —
 // is an Entry distinguished by Type. The spine columns (Title…MenuOrder) are
@@ -103,7 +112,7 @@ func (e *Entry) ApplyEdit(title, excerpt, body, author string, status Status, te
 
 // SetSlug replaces the entry's slug with sdk.Slugify(slug). A slug with no
 // letter or digit is refused (sdk.ErrInvalidInput) and leaves the entry
-// unchanged. Uniqueness within the type is the store's to enforce.
+// unchanged. Uniqueness across every type is the store's to enforce.
 func (e *Entry) SetSlug(slug string) error {
 	s := sdk.Slugify(slug)
 	if s == "" {

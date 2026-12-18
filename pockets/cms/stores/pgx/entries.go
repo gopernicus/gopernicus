@@ -224,10 +224,10 @@ func (s *EntryStore) GetMany(ctx context.Context, ids []string) (map[string]cont
 	return out, nil
 }
 
-// GetBySlug returns the entry of type typ with the given slug.
-func (s *EntryStore) GetBySlug(ctx context.Context, typ, slug string) (content.Entry, error) {
-	q := `SELECT ` + entryColumns + ` FROM ` + s.table(entriesTable) + ` WHERE type = @type AND slug = @slug`
-	row, err := pgxdb.QueryOne[entryRow](ctx, s.db, q, pgx.NamedArgs{"type": typ, "slug": slug})
+// GetBySlug returns the entry with the given slug, whatever its type.
+func (s *EntryStore) GetBySlug(ctx context.Context, slug string) (content.Entry, error) {
+	q := `SELECT ` + entryColumns + ` FROM ` + s.table(entriesTable) + ` WHERE slug = @slug`
+	row, err := pgxdb.QueryOne[entryRow](ctx, s.db, q, pgx.NamedArgs{"slug": slug})
 	if err != nil {
 		return content.Entry{}, err
 	}

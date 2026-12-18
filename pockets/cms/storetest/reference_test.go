@@ -165,7 +165,7 @@ func (r refEntries) Create(_ context.Context, e content.Entry) (content.Entry, e
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, ex := range r.entries {
-		if ex.Type == e.Type && ex.Slug == e.Slug {
+		if ex.Slug == e.Slug {
 			return content.Entry{}, sdk.ErrAlreadyExists
 		}
 	}
@@ -184,7 +184,7 @@ func (r refEntries) Update(_ context.Context, id string, e content.Entry) (conte
 		return content.Entry{}, sdk.ErrNotFound
 	}
 	for xid, ex := range r.entries {
-		if xid != id && ex.Type == e.Type && ex.Slug == e.Slug {
+		if xid != id && ex.Slug == e.Slug {
 			return content.Entry{}, sdk.ErrAlreadyExists
 		}
 	}
@@ -216,11 +216,11 @@ func (r refEntries) GetMany(_ context.Context, ids []string) (map[string]content
 	return out, nil
 }
 
-func (r refEntries) GetBySlug(_ context.Context, typ, slug string) (content.Entry, error) {
+func (r refEntries) GetBySlug(_ context.Context, slug string) (content.Entry, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	for _, e := range r.entries {
-		if e.Type == typ && e.Slug == slug {
+		if e.Slug == slug {
 			e.TermIDs = append([]string(nil), r.entryTerms[e.ID]...)
 			return e, nil
 		}

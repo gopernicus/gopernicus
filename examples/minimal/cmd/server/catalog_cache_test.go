@@ -60,7 +60,7 @@ func TestCatalogCacheOverHTTP(t *testing.T) {
 	if len(items) != 1 || items[0].Title != "Widget 3000" {
 		t.Fatalf("public products=%+v", items)
 	}
-	product, err := repos.Entries.GetBySlug(ctx, "product", items[0].Slug)
+	product, err := repos.Entries.GetBySlug(ctx, items[0].Slug)
 	if err != nil {
 		t.Fatal(err)
 	}

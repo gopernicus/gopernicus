@@ -59,7 +59,7 @@ func Run(t *testing.T, newRepos func(t *testing.T) cms.Repositories) {
 	t.Run("Entries", func(t *testing.T) {
 		t.Run("CRUDRoundTrip", func(t *testing.T) { testEntriesCRUD(t, newRepos(t)) })
 		t.Run("AbsentNotFound", func(t *testing.T) { testEntriesAbsent(t, newRepos(t)) })
-		t.Run("TypeSlugUniqueness", func(t *testing.T) { testEntriesUniqueness(t, newRepos(t)) })
+		t.Run("SlugUniqueness", func(t *testing.T) { testEntriesUniqueness(t, newRepos(t)) })
 		t.Run("DBGeneratedIDOnEmpty", func(t *testing.T) { testEntriesDBGeneratedID(t, newRepos(t)) })
 		t.Run("TermAssociationAndCascade", func(t *testing.T) { testEntriesTerms(t, newRepos(t)) })
 		t.Run("CursorPagination", func(t *testing.T) { testEntriesPagination(t, newRepos(t)) })
@@ -259,7 +259,7 @@ func testEntriesCRUD(t *testing.T, repos cms.Repositories) {
 		t.Errorf("Get fields mismatch: %+v", got.Fields)
 	}
 
-	bySlug, err := repo.GetBySlug(ctx, "article", "first-post")
+	bySlug, err := repo.GetBySlug(ctx, "first-post")
 	if err != nil || bySlug.ID != "e-crud" {
 		t.Fatalf("GetBySlug: id=%q err=%v", bySlug.ID, err)
 	}
@@ -297,7 +297,7 @@ func testEntriesAbsent(t *testing.T, repos cms.Repositories) {
 	if _, err := repo.Get(ctx, "nope"); !errors.Is(err, sdk.ErrNotFound) {
 		t.Errorf("Get(absent): err=%v, want ErrNotFound", err)
 	}
-	if _, err := repo.GetBySlug(ctx, "article", "nope"); !errors.Is(err, sdk.ErrNotFound) {
+	if _, err := repo.GetBySlug(ctx, "nope"); !errors.Is(err, sdk.ErrNotFound) {
 		t.Errorf("GetBySlug(absent): err=%v, want ErrNotFound", err)
 	}
 	if _, err := repo.Update(ctx, "nope", newEntry("nope", "article", "nope", "Nope", content.StatusDraft, suiteBase)); !errors.Is(err, sdk.ErrNotFound) {
@@ -318,14 +318,23 @@ func testEntriesUniqueness(t *testing.T, repos cms.Repositories) {
 	}
 	dup := newEntry("e-uniq-2", "article", "same-slug", "Same Slug", content.StatusDraft, suiteBase)
 	if _, err := repo.Create(ctx, dup); !errors.Is(err, sdk.ErrAlreadyExists) {
-		t.Errorf("Create colliding (type,slug): err=%v, want ErrAlreadyExists", err)
+		t.Errorf("Create colliding slug, same type: err=%v, want ErrAlreadyExists", err)
 	}
-	// Same slug under a different type does not collide — uniqueness is (type,slug).
+	// Slugs are unique across every type: the same slug under another type
+	// collides too.
 	other := newEntry("e-uniq-3", "page", "same-slug", "Same Slug", content.StatusDraft, suiteBase)
-	if _, err := repo.Create(ctx, other); err != nil {
-		t.Errorf("Create same slug different type: err=%v, want nil", err)
+	if _, err := repo.Create(ctx, other); !errors.Is(err, sdk.ErrAlreadyExists) {
+		t.Errorf("Create same slug, different type: err=%v, want ErrAlreadyExists", err)
 	}
-	// An Update that moves an entry onto a taken (type,slug) collides too, and
+	// The untyped lookup finds an entry whatever its type.
+	page := newEntry("e-uniq-5", "page", "a-page", "A Page", content.StatusDraft, suiteBase)
+	if _, err := repo.Create(ctx, page); err != nil {
+		t.Fatalf("Create page: %v", err)
+	}
+	if got, err := repo.GetBySlug(ctx, "a-page"); err != nil || got.ID != page.ID || got.Type != "page" {
+		t.Errorf("GetBySlug(a-page): id=%q type=%q err=%v, want %s/page", got.ID, got.Type, err, page.ID)
+	}
+	// An Update that moves an entry onto a slug held by any type collides, and
 	// leaves the entry as it was; keeping its own slug does not collide.
 	b := newEntry("e-uniq-4", "article", "other-slug", "Other Slug", content.StatusDraft, suiteBase)
 	if _, err := repo.Create(ctx, b); err != nil {
@@ -334,7 +343,11 @@ func testEntriesUniqueness(t *testing.T, repos cms.Repositories) {
 	moved := b
 	moved.Slug = "same-slug"
 	if _, err := repo.Update(ctx, b.ID, moved); !errors.Is(err, sdk.ErrAlreadyExists) {
-		t.Errorf("Update onto a taken (type,slug): err=%v, want ErrAlreadyExists", err)
+		t.Errorf("Update onto a taken slug, same type: err=%v, want ErrAlreadyExists", err)
+	}
+	moved.Slug = "a-page"
+	if _, err := repo.Update(ctx, b.ID, moved); !errors.Is(err, sdk.ErrAlreadyExists) {
+		t.Errorf("Update onto a slug another type holds: err=%v, want ErrAlreadyExists", err)
 	}
 	if got, err := repo.Get(ctx, b.ID); err != nil || got.Slug != "other-slug" {
 		t.Errorf("after refused Update: slug=%q err=%v, want other-slug", got.Slug, err)

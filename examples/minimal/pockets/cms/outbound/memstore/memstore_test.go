@@ -85,10 +85,10 @@ func TestEntryRepo_DeleteUnknown(t *testing.T) {
 	}
 }
 
-// TestEntryRepo_DuplicateTypeSlugCollision mirrors the turso store's
-// UNIQUE(type, slug) constraint (pockets/cms/stores/turso/migrations/
-// 0018_entries.sql) — memstore enforces the same rule in Create.
-func TestEntryRepo_DuplicateTypeSlugCollision(t *testing.T) {
+// TestEntryRepo_DuplicateSlugCollision mirrors the turso store's unique slug
+// index (pockets/cms/stores/turso/migrations/0026_entries_slug_unique.sql) —
+// memstore enforces the same rule in Create.
+func TestEntryRepo_DuplicateSlugCollision(t *testing.T) {
 	ctx := context.Background()
 	repos := New().Repositories()
 
@@ -99,14 +99,14 @@ func TestEntryRepo_DuplicateTypeSlugCollision(t *testing.T) {
 
 	e2, _ := content.NewEntry(ids, "article", "Same Title", "", "different body", "", content.StatusDraft, "", now)
 	if _, err := repos.Entries.Create(ctx, e2); !errors.Is(err, sdk.ErrAlreadyExists) {
-		t.Errorf("second Create() with colliding (type,slug) error = %v, want sdk.ErrAlreadyExists", err)
+		t.Errorf("second Create() with colliding slug error = %v, want sdk.ErrAlreadyExists", err)
 	}
 
-	// A different Type with the same slug does not collide (uniqueness is
-	// scoped per (type, slug), not slug alone).
+	// A different Type with the same slug collides too: slugs are unique
+	// across every type.
 	e3, _ := content.NewEntry(ids, "page", "Same Title", "", "body", "", content.StatusDraft, "", now)
-	if _, err := repos.Entries.Create(ctx, e3); err != nil {
-		t.Errorf("Create() with same slug but different type error = %v, want nil", err)
+	if _, err := repos.Entries.Create(ctx, e3); !errors.Is(err, sdk.ErrAlreadyExists) {
+		t.Errorf("Create() with same slug but different type error = %v, want sdk.ErrAlreadyExists", err)
 	}
 }
 

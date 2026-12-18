@@ -66,7 +66,7 @@ function codeOf(err: unknown): string | undefined {
 }
 
 export function EntryEditor({ type, id }: { type: string; id: string }) {
-  const { client, schema, setNotice, previewBase } = useAdmin();
+  const { client, schema, setNotice, previewBase, createdSlug, setCreatedSlug } = useAdmin();
   const { announce } = useKit();
   const { navigate, href } = useRouter();
   const ct = editableType(schema, type)!;
@@ -95,6 +95,12 @@ export function EntryEditor({ type, id }: { type: string; id: string }) {
   const [formRev, setFormRev] = useState(0);
   const formRef = useRef<HTMLFormElement>(null);
   const previewRef = useRef<HTMLElement>(null);
+  /** The slug the server moved this just-created entry to, said by the slug field until it changes. */
+  const [movedSlug] = useState(() => (createdSlug?.id === id ? createdSlug.slug : ""));
+  useEffect(() => {
+    if (createdSlug) setCreatedSlug(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // What the scheduler and the save chain read: always the latest render's
   // values, never a stale closure's.
@@ -590,7 +596,8 @@ export function EntryEditor({ type, id }: { type: string; id: string }) {
               <div className="gp-editor__main">
                 <SpineInput name="title" label="Title" required error={spine.title} value={form.title} onChange={(v) => set("title", v)} large />
                 <SpineInput name="slug" label="Slug" error={spine.slug} value={form.slug} onChange={(v) => set("slug", v)}
-                  help="Part of the entry's public URL. Changing it moves the page to a new URL, and the old one stops working." />
+                  help="Part of the entry's public URL. Changing it moves the page to a new URL, and the old one stops working."
+                  note={movedSlug && form.slug === movedSlug ? <>Saved as <code>{movedSlug}</code>: another entry or a site route already uses the title's slug.</> : undefined} />
                 <FieldEditor field={bodyField} value={form.body} onChange={(v) => set("body", v)} idPrefix="gp-entry" error={spine.body} />
                 <SpineInput name="excerpt" label="Excerpt" multiline error={spine.excerpt} value={form.excerpt} onChange={(v) => set("excerpt", v)}
                   help="A short summary for lists and search results." />
@@ -715,12 +722,12 @@ export function EntryEditor({ type, id }: { type: string; id: string }) {
 
 
 /** A spine text input with its label, help and error. */
-function SpineInput({ name, label, value, onChange, error, help, required, multiline, large, number }: {
+function SpineInput({ name, label, value, onChange, error, help, note, required, multiline, large, number }: {
   name: SpineField; label: string; value: string; onChange(v: string): void; error: string | undefined;
-  help?: string; required?: boolean; multiline?: boolean; large?: boolean; number?: boolean;
+  help?: string; note?: ReactNode; required?: boolean; multiline?: boolean; large?: boolean; number?: boolean;
 }) {
   const id = `gp-entry-${name}`;
-  const describedBy = [help ? `${id}-help` : "", error ? `${id}-error` : ""].filter(Boolean).join(" ") || undefined;
+  const describedBy = [help ? `${id}-help` : "", note ? `${id}-note` : "", error ? `${id}-error` : ""].filter(Boolean).join(" ") || undefined;
   const common = {
     id, name, "aria-invalid": !!error, "aria-describedby": describedBy, value,
     className: ["gp-input", large ? "gp-admin__title-input" : ""].filter(Boolean).join(" "),
@@ -733,6 +740,7 @@ function SpineInput({ name, label, value, onChange, error, help, required, multi
         ? <textarea {...common} rows={3} onChange={(e) => onChange(e.target.value)} />
         : <input {...common} type={number ? "number" : "text"} inputMode={number ? "numeric" : undefined} required={required}
             autoComplete="off" spellCheck={name === "slug" ? false : undefined} onChange={(e) => onChange(e.target.value)} />}
+      {note && <p id={`${id}-note`} className="gp-help">{note}</p>}
       {error && <p id={`${id}-error`} className="gp-error">{error}</p>}
     </div>
   );
