@@ -31,9 +31,11 @@ type Clock func() time.Time
 // lifted to one; it is always stored as canonical document JSON.
 type Input struct {
 	Title string
-	// Slug, when set, is the entry's URL slug (slugified). Empty derives it
-	// from Title on create and keeps the current slug on edit, so a title edit
-	// never moves a published URL. Singletons always take the type's slug.
+	// Slug, when set, is the entry's URL slug (slugified); one that is taken
+	// or reserved is refused on the slug field. Empty derives it from Title
+	// on create (moving to a free -2, -3, … suffix) and keeps the current slug
+	// on edit, so a title edit never moves a published URL. Singletons always
+	// take the type's slug.
 	Slug      string
 	Excerpt   string
 	Body      string
@@ -60,6 +62,9 @@ type Service struct {
 	// drafts and revisions are the optional working copy (SetWorkingCopy).
 	drafts    content.DraftRepository
 	revisions content.RevisionRepository
+
+	// reserved holds the slugs no entry may take (SetReservedSlugs).
+	reserved map[string]struct{}
 }
 
 // NewService constructs a Service. A nil clock defaults to time.Now. ids is the
@@ -118,7 +123,7 @@ func (s *Service) Create(ctx context.Context, typeSlug string, in Input) (conten
 	if e.Fields, err = s.validateFields(ctx, typeSlug, in.Fields); err != nil {
 		return content.Entry{}, err
 	}
-	created, err := s.entries.Create(ctx, e)
+	created, err := s.insert(ctx, ct, e, in.Slug != "")
 	if err != nil {
 		return content.Entry{}, err
 	}
@@ -155,6 +160,7 @@ func (s *Service) edit(ctx context.Context, id string, in Input) (content.Entry,
 	if err := e.ApplyEdit(in.Title, in.Excerpt, body, in.Author, in.Status, in.Template, s.clock()); err != nil {
 		return content.Entry{}, err
 	}
+	current := e.Slug
 	if in.Slug != "" {
 		if err := e.SetSlug(in.Slug); err != nil {
 			return content.Entry{}, err
@@ -162,6 +168,11 @@ func (s *Service) edit(ctx context.Context, id string, in Input) (content.Entry,
 	}
 	if ct.Singleton {
 		e.Slug = ct.Slug
+	}
+	// A kept slug is never re-checked, so an entry whose slug became reserved
+	// still saves.
+	if e.Slug != current && s.isReserved(ct, e.Slug) {
+		return content.Entry{}, refuseSlugReserved()
 	}
 	if !ct.SupportsTemplate(e.Template) {
 		return content.Entry{}, sdk.Refuse("template", sdk.CodeInvalidFormat, fmt.Sprintf("content type %q does not support template %q", e.Type, e.Template))
@@ -172,7 +183,11 @@ func (s *Service) edit(ctx context.Context, id string, in Input) (content.Entry,
 	if e.Fields, err = s.validateFields(ctx, e.Type, in.Fields); err != nil {
 		return content.Entry{}, err
 	}
-	return s.entries.Update(ctx, id, e)
+	updated, err := s.entries.Update(ctx, id, e)
+	if errors.Is(err, sdk.ErrAlreadyExists) && !ct.Singleton {
+		return content.Entry{}, refuseSlugInUse()
+	}
+	return updated, err
 }
 
 // Get returns the entry with the given id, or sdk.ErrNotFound.
@@ -181,9 +196,23 @@ func (s *Service) Get(ctx context.Context, id string) (content.Entry, error) {
 }
 
 // GetBySlug returns the entry of type typ with the given slug, or
-// sdk.ErrNotFound.
+// sdk.ErrNotFound, also when an entry of another type holds the slug.
 func (s *Service) GetBySlug(ctx context.Context, typ, slug string) (content.Entry, error) {
-	return s.entries.GetBySlug(ctx, typ, slug)
+	e, err := s.entries.GetBySlug(ctx, slug)
+	if err != nil {
+		return content.Entry{}, err
+	}
+	if e.Type != typ {
+		return content.Entry{}, sdk.ErrNotFound
+	}
+	return e, nil
+}
+
+// GetBySlugAnyType returns the entry with the given slug, whatever its type,
+// or sdk.ErrNotFound. Only the site-root route uses it; every other lookup
+// names its type.
+func (s *Service) GetBySlugAnyType(ctx context.Context, slug string) (content.Entry, error) {
+	return s.entries.GetBySlug(ctx, slug)
 }
 
 // GetMany returns the entries with the given ids (spine and fields), keyed by
@@ -203,7 +232,7 @@ func (s *Service) GetSingleton(ctx context.Context, typeSlug string) (content.En
 	if !ct.Singleton {
 		return content.Entry{}, fmt.Errorf("content type %q is not a singleton: %w", typeSlug, sdk.ErrInvalidInput)
 	}
-	return s.entries.GetBySlug(ctx, typeSlug, ct.Slug)
+	return s.GetBySlug(ctx, typeSlug, ct.Slug)
 }
 
 // List returns a cursor-paginated page of entries matching q.

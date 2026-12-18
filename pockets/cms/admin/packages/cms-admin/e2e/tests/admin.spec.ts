@@ -176,7 +176,7 @@ test("list, create, edit every kind, save, publish, field error, delete", async 
   const asset = await (await page.request.get(`${API}/media/${stored.fields.hero}`)).json();
   expect(asset.alt).toBe("A red square");
 
-  await page.goto(`/showcases/${slug}`);
+  await page.goto(`/showcase/${slug}`);
   await expect(page.getByRole("heading", { level: 1, name: title })).toBeVisible();
   await expect(page.getByText("The body text.")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Section heading" })).toBeVisible();
@@ -215,19 +215,51 @@ test("list, create, edit every kind, save, publish, field error, delete", async 
   await expectNoCspViolations(page);
 });
 
-test("create shows a taken slug on the title field", async ({ page }, info) => {
+test("create moves a taken slug to a free suffix and says so; a reserved slug is refused on the field", async ({ page }, info) => {
   const title = `Taken ${unique(info)}`;
-  await apiPost(page, "/entries", { type: "article", title });
+  const first = await apiPost<{ slug: string }>(page, "/entries", { type: "page", title });
   await open(page, "/content/article/new");
-  const input = page.getByLabel("Title");
-  await input.fill(title);
+  // A title with no Latin letter or digit can make no slug: refused on the title.
+  await page.getByLabel("Title").fill("日本語");
   await page.getByRole("button", { name: "Create article" }).click();
-  await expect(input).toHaveAttribute("aria-invalid", "true");
-  await expect(input).toBeFocused();
-  await expect(page.getByText("An entry with this title's slug already exists. Choose a different title.")).toBeVisible();
-  await expect(input).toHaveAttribute("aria-describedby", /gp-new-title-error/);
+  await expect(page.getByText("Title must contain at least one letter or digit.")).toBeVisible();
+  await expect(page.getByLabel("Title")).toHaveAttribute("aria-invalid", "true");
+  await page.getByLabel("Title").fill(title);
+  await page.getByRole("button", { name: "Create article" }).click();
+  await expect(page).toHaveURL(/\/studio\/content\/article\/[^/]+$/);
+  const slug = page.locator("#gp-entry-slug");
+  await expect(slug).toHaveValue(`${first.slug}-2`);
+  const note = page.locator("#gp-entry-slug-note");
+  await expect(note).toHaveText(`Saved as ${first.slug}-2: another entry or a site route already uses the title's slug.`);
+  await expect(slug).toHaveAttribute("aria-describedby", /gp-entry-slug-note/);
+  await expectAxeClean(page);
+
+  // A slug typed in is never moved: a reserved one is refused on the field.
+  await slug.fill("contact");
+  await expect(note).toHaveCount(0);
+  await page.getByRole("button", { name: "Publish", exact: true }).click();
+  await expect(slug).toHaveAttribute("aria-invalid", "true");
+  await expect(page.locator("#gp-entry-slug-error")).toHaveText("Slug is reserved.");
+  await expect(slug).toBeFocused();
   await expectAxeClean(page);
   await expectNoCspViolations(page);
+});
+
+test("root types share the site root; a prefixed type serves under its prefix only", async ({ page }, info) => {
+  const title = `Root ${unique(info)}`;
+  const post = await apiPost<{ slug: string }>(page, "/entries", { type: "post", title, status: "published" });
+  const pg = await apiPost<{ slug: string }>(page, "/entries", { type: "page", title, status: "published" });
+  expect(pg.slug).toBe(`${post.slug}-2`);
+  for (const path of [`/${post.slug}`, `/${pg.slug}`]) {
+    await page.goto(path);
+    await expect(page.getByRole("heading", { level: 1, name: title })).toBeVisible();
+  }
+  const shown = `Shown ${unique(info)}`;
+  const show = await apiPost<{ slug: string }>(page, "/entries", { type: "showcase", title: shown, status: "published" });
+  await page.goto(`/showcase/${show.slug}`);
+  await expect(page.getByRole("heading", { level: 1, name: shown })).toBeVisible();
+  expect((await page.request.get(`/${show.slug}`)).status()).toBe(404);
+  expect((await page.request.get(`/showcase/${post.slug}`)).status()).toBe(404);
 });
 
 test("list: search, status filter, order and load more", async ({ page }, info) => {

@@ -67,6 +67,11 @@ func (r wiringEntries) Create(_ context.Context, e content.Entry) (content.Entry
 
 func (wiringEntries) SetTerms(context.Context, string, []string) error { return nil }
 
+// GetBySlug finds nothing, so a derived slug is free.
+func (wiringEntries) GetBySlug(context.Context, string) (content.Entry, error) {
+	return content.Entry{}, sdk.ErrNotFound
+}
+
 type wiringTerms struct {
 	taxonomy.TermRepository
 	m *minted

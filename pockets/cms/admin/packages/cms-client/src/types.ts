@@ -109,8 +109,11 @@ export interface EntryInput {
   type?: string;
   title: string;
   /**
-   * The URL slug. Omitted or empty derives it from the title on create and
-   * keeps the current slug on update, so a title edit never moves a URL.
+   * The URL slug, unique across every content type. Omitted or empty derives
+   * it from the title on create, moving to the first free `-2`, `-3`, …
+   * suffix, and keeps the current slug on update, so a title edit never moves
+   * a URL. A slug given here that is taken or reserved is refused on `slug`
+   * with code `already_in_use` or `reserved`, never suffixed.
    */
   slug?: string;
   excerpt?: string;
@@ -228,6 +231,7 @@ export interface Inquiry {
 export interface FieldError {
   field: string;
   message: string;
+  /** A stable code, e.g. `required`, `invalid_format`, or on `slug` `already_in_use` and `reserved`. */
   code?: string;
 }
 

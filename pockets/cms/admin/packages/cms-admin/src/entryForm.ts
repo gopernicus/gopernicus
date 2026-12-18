@@ -34,6 +34,38 @@ export const SPINE_LABELS: Readonly<Record<SpineField, string>> = {
   menu_order: "Menu order",
 };
 
+/** Latin-1 accented letters the server folds to their ASCII base when it makes a slug. */
+const ACCENT_FOLD: Readonly<Record<string, string>> = {
+  à: "a", á: "a", â: "a", ã: "a", ä: "a", å: "a", è: "e", é: "e", ê: "e", ë: "e",
+  ì: "i", í: "i", î: "i", ï: "i", ò: "o", ó: "o", ô: "o", õ: "o", ö: "o",
+  ù: "u", ú: "u", û: "u", ü: "u", ý: "y", ÿ: "y", ñ: "n", ç: "c", ß: "s",
+};
+
+/**
+ * The slug the server derives from a title (sdk.Slugify): lowercased, common
+ * accents folded, other runs outside [a-z0-9] collapsed to one hyphen, ends
+ * trimmed. A new entry whose slug differs had its title's slug taken or
+ * reserved, and the server moved it to a free suffix.
+ */
+export function titleSlug(title: string): string {
+  let out = "";
+  let hyphen = false;
+  for (const raw of title.trim()) {
+    // Go lowers rune by rune with the simple mapping; JS's full mapping can
+    // give several code points (İ → i + U+0307), so keep the first, as Go does.
+    const lower = [...raw.toLowerCase()][0] ?? raw;
+    const c = ACCENT_FOLD[lower] ?? lower;
+    if ((c >= "a" && c <= "z") || (c >= "0" && c <= "9")) {
+      out += c;
+      hyphen = false;
+    } else if (!hyphen && out !== "") {
+      out += "-";
+      hyphen = true;
+    }
+  }
+  return out.replace(/^-+|-+$/g, "");
+}
+
 /** The prefix the server puts on a type's own fields. */
 const FIELDS_PREFIX = "fields.";
 

@@ -200,10 +200,10 @@ func (s *EntryStore) GetMany(ctx context.Context, ids []string) (map[string]cont
 	return out, tursodb.MapError(frows.Err())
 }
 
-// GetBySlug returns the entry of type typ with the given slug.
-func (s *EntryStore) GetBySlug(ctx context.Context, typ, slug string) (content.Entry, error) {
-	const q = `SELECT ` + entryColumns + ` FROM entries WHERE type = ? AND slug = ?`
-	row, err := tursodb.QueryOne[entryRow](ctx, s.db, q, typ, slug)
+// GetBySlug returns the entry with the given slug, whatever its type.
+func (s *EntryStore) GetBySlug(ctx context.Context, slug string) (content.Entry, error) {
+	const q = `SELECT ` + entryColumns + ` FROM entries WHERE slug = ?`
+	row, err := tursodb.QueryOne[entryRow](ctx, s.db, q, slug)
 	if err != nil {
 		return content.Entry{}, err
 	}

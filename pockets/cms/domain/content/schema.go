@@ -9,6 +9,11 @@ import (
 	"github.com/gopernicus/gopernicus/sdk"
 )
 
+// RootPrefix is the RoutePrefix that puts a type at the site root
+// (/{slug}). Any number of types may sit there: slugs are unique across
+// every type.
+const RootPrefix = "/"
+
 // FieldDef declares one custom field of a content type: its storage key, its
 // editor label, its kind, and validation/render hints. FieldDefs are
 // code-authored data (locked decision 3) — there is no DB-stored schema and no
@@ -49,10 +54,14 @@ type ContentType struct {
 	Templates    []string   // supported template names; [0] = default
 	Hierarchical bool       // gates parent_id/menu_order (pages)
 	Routable     bool       // gets a public route
-	RoutePrefix  string     // public URL prefix; "" → derive from slug
+	// RoutePrefix is the public URL prefix: one slug segment ("showcase" →
+	// /showcase/{slug}), RootPrefix ("/") for the site root, or "" for the
+	// default (hierarchical types at the root, the rest under their plural).
+	RoutePrefix string
 	// Singleton types hold exactly one entry (site settings): its slug is the
-	// type slug, so the (type, slug) uniqueness every store enforces refuses a
-	// second one. A singleton is neither Hierarchical nor Routable.
+	// type slug, so the slug uniqueness every store enforces refuses a second
+	// one, and the slug is reserved for it across every type. A singleton is
+	// neither Hierarchical nor Routable.
 	Singleton bool
 }
 
@@ -64,10 +73,13 @@ func (c ContentType) AdminBase() string {
 }
 
 // PublicBase returns the URL prefix segment for this routable type's public
-// pages. RoutePrefix overrides; otherwise hierarchical types are flat at the
-// site root ("" → /{slug}) and the rest sit under their plural
-// (/{plural}/{slug}). Decision (plan §"Open", resolved 2026-06-22).
+// pages, "" for a type at the site root (/{slug}). RoutePrefix overrides
+// (RootPrefix maps to ""); otherwise hierarchical types are flat at the site
+// root and the rest sit under their plural (/{plural}/{slug}).
 func (c ContentType) PublicBase() string {
+	if c.RoutePrefix == RootPrefix {
+		return ""
+	}
 	if c.RoutePrefix != "" {
 		return c.RoutePrefix
 	}
@@ -75,6 +87,16 @@ func (c ContentType) PublicBase() string {
 		return ""
 	}
 	return sdk.Slugify(c.Plural)
+}
+
+// PublicPath returns the public URL path of an entry of ct with the given
+// slug: /{slug} for a type at the site root, /{base}/{slug} otherwise. It is
+// the one place a public entry path is built.
+func PublicPath(ct ContentType, slug string) string {
+	if base := ct.PublicBase(); base != "" {
+		return "/" + base + "/" + slug
+	}
+	return "/" + slug
 }
 
 // DefaultTemplate returns the type's default template name (Templates[0]), or
@@ -124,6 +146,9 @@ func (r *Registry) validateType(c ContentType) error {
 	}
 	if c.Singleton && (c.Hierarchical || c.Routable) {
 		return fmt.Errorf("content type %q: a singleton cannot be Hierarchical or Routable: %w", c.Slug, sdk.ErrInvalidInput)
+	}
+	if c.RoutePrefix != "" && c.RoutePrefix != RootPrefix && !validSegment(c.RoutePrefix) {
+		return fmt.Errorf("content type %q: RoutePrefix %q must be one segment of lowercase letters, digits, - or _, or %q for the site root: %w", c.Slug, c.RoutePrefix, RootPrefix, sdk.ErrInvalidInput)
 	}
 	return r.validateFieldDefs("content type "+strconv.Quote(c.Slug), c.Fields)
 }
@@ -184,13 +209,22 @@ func validName(s string) bool {
 		return false
 	}
 	for _, p := range parts {
-		if p == "" {
+		if !validSegment(p) {
 			return false
 		}
-		for _, c := range p {
-			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
-				return false
-			}
+	}
+	return true
+}
+
+// validSegment reports whether s is one non-empty path segment of lowercase
+// letters, digits, "-" and "_".
+func validSegment(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return false
 		}
 	}
 	return true

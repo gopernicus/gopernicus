@@ -15,6 +15,7 @@ package cms
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/gopernicus/gopernicus/pockets"
@@ -40,6 +41,18 @@ import (
 
 // defaultAdminPath is Config.AdminPath when unset.
 const defaultAdminPath = "admin"
+
+// Route segments no entry may take as its slug (see reservedSlugs).
+var (
+	// pocketRouteSlugs are the first segments of the pocket's fixed public
+	// routes, plus "api" for the host convention.
+	pocketRouteSlugs = []string{"media", "tag", "menu", "api", "contact", "category"}
+	// gothRouteSlugs are the goth admin pages' fixed segments, which share
+	// the router with the public site: their first segments, and "new", which
+	// GET /{adminBase}/new would shadow under a public base equal to an admin
+	// base. They drop when the goth admin retires (slice 7).
+	gothRouteSlugs = []string{"terms", "menus", "menu-items", "inquiries", "new"}
+)
 
 // Admin and mail posture errors returned by Register. A refused configuration
 // registers nothing.
@@ -186,6 +199,14 @@ type Config struct {
 	// admin pages stay at /admin. (env: CMS_ADMIN_PATH)
 	AdminPath string `env:"CMS_ADMIN_PATH"`
 
+	// ReservedSlugs are the first segments of host routes beside the site
+	// (e.g. "login", "healthz"): no entry of any type may take one as its
+	// slug, and no type may use one as its RoutePrefix. The pocket reserves
+	// its own routes, the admin path and singleton type slugs itself. Each is
+	// one segment of lowercase letters, digits, '-' and '_' (surrounding
+	// slashes trimmed); anything else is refused (sdk.ErrInvalidInput).
+	ReservedSlugs []string
+
 	// RuntimeMode is the host's deployment posture, resolved by the composition
 	// root from the process environment (no env tag). Zero is mode-blind. A
 	// non-zero mode is validated; production refuses AdminUngatedAcknowledged
@@ -262,6 +283,10 @@ func Register(m pockets.Mount, repos Repositories, cfg Config) error {
 			return fmt.Errorf("cms: Config.SettingsType %q is not a registered singleton type: %w", cfg.SettingsType, sdk.ErrInvalidInput)
 		}
 	}
+	reserved, err := reservedSlugs(cfg, registry)
+	if err != nil {
+		return err
+	}
 	if cfg.Theme != nil {
 		if err := cfg.Theme.Check(inbound.ThemeSchema{Types: registry.Types(), Blocks: registry.Blocks()}); err != nil {
 			return fmt.Errorf("cms: Config.Theme: %w", err)
@@ -271,6 +296,7 @@ func Register(m pockets.Mount, repos Repositories, cfg Config) error {
 	ids := cfg.IDs.Or(sdk.UUIDv7())
 	entrySvc := entrysvc.NewService(repos.Entries, registry, ids, nil, m.Events)
 	entrySvc.SetWorkingCopy(repos.Drafts, repos.Revisions)
+	entrySvc.SetReservedSlugs(reserved)
 	workingCopy := "absent"
 	if entrySvc.HasWorkingCopy() {
 		workingCopy = "wired"
@@ -335,6 +361,50 @@ func Register(m pockets.Mount, repos Repositories, cfg Config) error {
 	}
 
 	return nil
+}
+
+// reservedSlugs returns the slugs no entry may take: the first segment of the
+// admin path (which also holds the admin API and the preview), the pocket's
+// fixed routes, the goth admin pages' segments, every singleton type slug and
+// Config.ReservedSlugs. It refuses, as a boot error rather than a mux panic
+// later, two routable types with the same public base and a public base in
+// the set. Type admin bases are left out of that base check: a type's default
+// public base is its plural, which is also its admin base, and the public
+// GET /{base}/{slug} does not collide with the admin routes.
+func reservedSlugs(cfg Config, registry *content.Registry) ([]string, error) {
+	admin, _, _ := strings.Cut(strings.TrimPrefix(cfg.AdminPrefix(), "/"), "/")
+	routes := []string{admin}
+	routes = append(routes, pocketRouteSlugs...)
+	routes = append(routes, gothRouteSlugs...)
+	for _, raw := range cfg.ReservedSlugs {
+		slug := strings.Trim(raw, "/")
+		if !validAdminPath(slug) || strings.Contains(slug, "/") {
+			return nil, fmt.Errorf("cms: Config.ReservedSlugs entry %q must be one segment of lowercase letters, digits, '-' and '_': %w", raw, sdk.ErrInvalidInput)
+		}
+		routes = append(routes, slug)
+	}
+	var adminBases []string
+	for _, t := range registry.Types() {
+		if t.Singleton {
+			routes = append(routes, t.Slug)
+		}
+		adminBases = append(adminBases, t.AdminBase())
+	}
+	bases := map[string]string{}
+	for _, t := range registry.Types() {
+		pb := t.PublicBase()
+		if !t.Routable || pb == "" {
+			continue
+		}
+		if other, dup := bases[pb]; dup {
+			return nil, fmt.Errorf("cms: content types %q and %q share the public base /%s: %w", other, t.Slug, pb, sdk.ErrInvalidInput)
+		}
+		bases[pb] = t.Slug
+		if slices.Contains(routes, pb) {
+			return nil, fmt.Errorf("cms: content type %q public base /%s is a reserved route segment: %w", t.Slug, pb, sdk.ErrInvalidInput)
+		}
+	}
+	return append(routes, adminBases...), nil
 }
 
 // checkPosture validates the admin-gate and mail-transport wiring before

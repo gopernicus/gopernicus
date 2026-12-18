@@ -1,5 +1,6 @@
-// What every screen reads: the API client, the schema, and the one-shot
-// notice a screen leaves for the next ("Deleted …").
+// What every screen reads: the API client, the schema, the one-shot notice a
+// screen leaves for the next ("Deleted …"), and the slug the server gave an
+// entry just created when it is not the title's.
 
 import { createContext, useContext, useEffect, useRef, type ReactNode } from "react";
 import type { Client, ContentType, Schema } from "@gopernicus/cms-client";
@@ -18,6 +19,15 @@ export interface AdminContextValue {
   /** Leaves a notice for the next screen to show; null clears it. */
   setNotice(message: string | null): void;
   notice: string | null;
+  /** Leaves, for the editor that opens next, the slug the server moved a new entry to; null clears it. */
+  setCreatedSlug(created: CreatedSlug | null): void;
+  createdSlug: CreatedSlug | null;
+}
+
+/** A new entry whose slug the server moved off its title's (taken or reserved). */
+export interface CreatedSlug {
+  id: string;
+  slug: string;
 }
 
 export const AdminContext = createContext<AdminContextValue | null>(null);

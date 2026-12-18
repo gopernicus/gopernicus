@@ -21,12 +21,13 @@ type EntryQuery struct {
 // because every type rides the shared Entry + EAV rail. Implemented by
 // stores/turso (entries + entry_fields) and the in-memory example store.
 type EntryRepository interface {
-	// Create persists a new entry and its custom fields. A (type, slug)
-	// collision returns sdk.ErrAlreadyExists.
+	// Create persists a new entry and its custom fields. A slug another entry
+	// of any type holds returns sdk.ErrAlreadyExists.
 	Create(ctx context.Context, e Entry) (Entry, error)
 
 	// Update persists changes to the entry with the given id, replacing its
-	// custom fields. A missing id returns sdk.ErrNotFound.
+	// custom fields. A missing id returns sdk.ErrNotFound; a slug another
+	// entry of any type holds returns sdk.ErrAlreadyExists.
 	Update(ctx context.Context, id string, e Entry) (Entry, error)
 
 	// Get returns the entry with the given id — spine, custom fields, and term
@@ -38,9 +39,9 @@ type EntryRepository interface {
 	// an error); an empty ids returns an empty map.
 	GetMany(ctx context.Context, ids []string) (map[string]Entry, error)
 
-	// GetBySlug returns the entry of type typ with the given slug, or
-	// sdk.ErrNotFound.
-	GetBySlug(ctx context.Context, typ, slug string) (Entry, error)
+	// GetBySlug returns the entry with the given slug, whatever its type, or
+	// sdk.ErrNotFound. Slugs are unique across every type.
+	GetBySlug(ctx context.Context, slug string) (Entry, error)
 
 	// Delete removes the entry (and its fields/terms via cascade), or returns
 	// sdk.ErrNotFound.

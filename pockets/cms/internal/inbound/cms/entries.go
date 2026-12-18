@@ -29,6 +29,7 @@ type entryService interface {
 	GetMany(ctx context.Context, ids []string) (map[string]content.Entry, error)
 	WorkingCopy(ctx context.Context, id string) (content.Entry, error)
 	GetBySlug(ctx context.Context, typ, slug string) (content.Entry, error)
+	GetBySlugAnyType(ctx context.Context, slug string) (content.Entry, error)
 	Delete(ctx context.Context, id string) error
 	List(ctx context.Context, q content.EntryQuery) (list.Page[content.Entry], error)
 	ListByTerm(ctx context.Context, termID string, q content.EntryQuery) (list.Page[content.Entry], error)

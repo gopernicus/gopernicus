@@ -251,10 +251,24 @@ contract:
    namespace. `pockets/cms`'s convention: admin routes live under each
    registered type's `AdminBase()` (derived from the type's plural, e.g.
    `/articles`) plus fixed paths for taxonomy/menus/media/contact
-   (`/terms`, `/menus`, `/media`, `/contact`, …); public routes live under
-   each routable type's `PublicBase()` (`/products/{slug}`, or flat at the
-   root for hierarchical types with no `RoutePrefix`, e.g. `/{slug}` for
-   pages) plus a fixed `GET /{$}` home. See
+   (`/terms`, `/menus`, `/media`, `/contact`, …); public routes are one
+   literal `GET /{base}/{slug}` per prefixed routable type (`RoutePrefix:
+   "showcase"` → `/showcase/{slug}`; no prefix → the plural, `/products/{slug}`)
+   and one `GET /{slug}` serving every type at the site root (hierarchical
+   types with no `RoutePrefix`, and any type with `RoutePrefix: "/"`; any
+   number of them, since slugs are unique across every type), plus a fixed
+   `GET /{$}` home. Never a wildcard `/{prefix}/{slug}`, which could conflict
+   with a host pattern such as `GET /api/{path...}` and panic the mux. No entry
+   of any type may take a reserved slug: the admin path's first segment,
+   `media`, `tag`, `menu`, `api`, `contact`, `category`, the goth admin's
+   segments (each type's `AdminBase()`, `terms`, `menus`, `menu-items`,
+   `inquiries`, `new`), every singleton type slug, and the host's own
+   `Config.ReservedSlugs` (`login`, `healthz`); a root type's entries also may
+   not take a prefixed type's base. `cms.Register` refuses two types on one
+   public base, or a base in the reserved set, at boot. A slug derived from a
+   title that is taken or reserved moves to the first free `-2` … `-50` suffix
+   (then a short random one); each probe costs one `GetBySlug` lookup, so a
+   create makes at most 50. See
    `pockets/cms/internal/inbound/cms/routes.go`'s `Mount` for the literal
    table.
 2. **`pockets.PrefixRegistrar`** (`pockets/routes.go`) wraps a

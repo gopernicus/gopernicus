@@ -5,12 +5,12 @@ import { useRef, useState } from "react";
 import { formMessage } from "@gopernicus/cms-admin-kit";
 import { statusOf } from "../boot.ts";
 import { editableType, ScreenTitle, SessionEnded, useAdmin } from "../context.tsx";
-import { sentence } from "../entryForm.ts";
+import { sentence, titleSlug } from "../entryForm.ts";
 import { useRouter } from "../router.tsx";
 import { routePath } from "../routes.ts";
 
 export function NewEntry({ type }: { type: string }) {
-  const { client, schema } = useAdmin();
+  const { client, schema, setCreatedSlug } = useAdmin();
   const { navigate, href } = useRouter();
   const ct = editableType(schema, type)!;
   const singular = (ct.singular || ct.slug).toLowerCase();
@@ -33,6 +33,8 @@ export function NewEntry({ type }: { type: string }) {
     setSessionEnded(false);
     try {
       const e = await client.entries.create({ type, title: title.trim(), status: "draft" });
+      // The title's slug was taken or reserved: the editor says where it went.
+      setCreatedSlug(e.slug !== titleSlug(title) ? { id: e.id, slug: e.slug } : null);
       navigate(routePath({ name: "edit", type, id: e.id }), { replace: true, force: true });
     } catch (err) {
       setBusy(false);
@@ -41,11 +43,8 @@ export function NewEntry({ type }: { type: string }) {
       const onTitle = fields.find((f) => f.field === "title" || f.field === "slug");
       if (status === 401) {
         setSessionEnded(true);
-      } else if (status === 409) {
-        // Slugs come from titles, so a taken slug is the title's problem.
-        setTitleError("An entry with this title's slug already exists. Choose a different title.");
-        input.current?.focus();
       } else if (onTitle) {
+        // Slugs come from titles, so a slug the server could not place is the title's problem.
         setTitleError(sentence("Title", onTitle.message));
         input.current?.focus();
       } else {
@@ -62,7 +61,7 @@ export function NewEntry({ type }: { type: string }) {
         {(formError || sessionEnded) && <p className="gp-error" role="alert">{sessionEnded ? <SessionEnded /> : formError}</p>}
         <div className="gp-field">
           <label htmlFor="gp-new-title">Title <span className="gp-required" aria-hidden="true">*</span></label>
-          <p id="gp-new-title-help" className="gp-help">The URL slug is made from the title. You can edit everything else next.</p>
+          <p id="gp-new-title-help" className="gp-help">The URL slug is made from the title, with a number added if another entry uses it. You can edit everything else next.</p>
           <input ref={input} id="gp-new-title" type="text" className="gp-input gp-admin__title-input" required autoComplete="off"
             aria-invalid={titleError !== ""} aria-describedby={["gp-new-title-help", titleError ? errorId : ""].filter(Boolean).join(" ")}
             value={title} onChange={(e) => { setTitle(e.target.value); setTitleError(""); }} />

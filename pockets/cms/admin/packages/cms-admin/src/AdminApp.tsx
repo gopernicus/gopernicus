@@ -5,7 +5,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Reac
 import { compareContract, CLIENT_CONTRACT, createClient, type Client, type Schema } from "@gopernicus/cms-client";
 import { coreEditors, KitProvider, type EditorRegistry } from "@gopernicus/cms-admin-kit";
 import { classifyFailure, contractNotice, defaultPreviewBase, loginHref, type BootFailure, type ContractNotice } from "./boot.ts";
-import { AdminContext, editableType, useAdmin, type AdminContextValue } from "./context.tsx";
+import { AdminContext, editableType, useAdmin, type AdminContextValue, type CreatedSlug } from "./context.tsx";
 import { RouterProvider, useRouter } from "./router.tsx";
 import { matchRoute, normalizeBase, routePath } from "./routes.ts";
 import { EntryEditor } from "./screens/EntryEditor.tsx";
@@ -67,6 +67,7 @@ function App({ base, apiBase, previewBase, loginUrl, branding, editors, client: 
   const name = branding?.name || "Content admin";
   const [boot, setBoot] = useState<Boot>({ kind: "loading" });
   const [notice, setNotice] = useState<string | null>(null);
+  const [createdSlug, setCreatedSlug] = useState<CreatedSlug | null>(null);
   const [attempt, setAttempt] = useState(0);
 
   // Only a failed start-up signs the app out. A 401 on an action leaves the
@@ -92,8 +93,8 @@ function App({ base, apiBase, previewBase, loginUrl, branding, editors, client: 
   }, [boot.kind, loginUrl]);
 
   const ctx = useMemo<AdminContextValue | null>(() => boot.kind === "ready"
-    ? { client, schema: boot.schema, name, loginUrl, previewBase: preview, notice, setNotice }
-    : null, [boot, client, name, loginUrl, preview, notice]);
+    ? { client, schema: boot.schema, name, loginUrl, previewBase: preview, notice, setNotice, createdSlug, setCreatedSlug }
+    : null, [boot, client, name, loginUrl, preview, notice, createdSlug]);
 
   return (
     <Shell branding={branding} name={name} schema={boot.kind === "ready" && boot.notice.kind !== "block" ? boot.schema : null}>

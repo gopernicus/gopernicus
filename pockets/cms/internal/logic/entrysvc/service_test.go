@@ -26,7 +26,7 @@ func newFakeRepo() *fakeRepo {
 
 func (r *fakeRepo) Create(_ context.Context, e content.Entry) (content.Entry, error) {
 	for _, ex := range r.entries {
-		if ex.Type == e.Type && ex.Slug == e.Slug {
+		if ex.Slug == e.Slug {
 			return content.Entry{}, sdk.ErrAlreadyExists
 		}
 	}
@@ -39,7 +39,7 @@ func (r *fakeRepo) Update(_ context.Context, id string, e content.Entry) (conten
 		return content.Entry{}, sdk.ErrNotFound
 	}
 	for xid, ex := range r.entries {
-		if xid != id && ex.Type == e.Type && ex.Slug == e.Slug {
+		if xid != id && ex.Slug == e.Slug {
 			return content.Entry{}, sdk.ErrAlreadyExists
 		}
 	}
@@ -65,9 +65,9 @@ func (r *fakeRepo) GetMany(_ context.Context, ids []string) (map[string]content.
 	return out, nil
 }
 
-func (r *fakeRepo) GetBySlug(_ context.Context, typ, slug string) (content.Entry, error) {
+func (r *fakeRepo) GetBySlug(_ context.Context, slug string) (content.Entry, error) {
 	for _, e := range r.entries {
-		if e.Type == typ && e.Slug == slug {
+		if e.Slug == slug {
 			return e, nil
 		}
 	}
@@ -317,9 +317,18 @@ func TestService_SlugIsStableAndExplicit(t *testing.T) {
 	if err != nil || c.Slug != "chosen" {
 		t.Fatalf("create with slug: slug=%q err=%v", c.Slug, err)
 	}
-	if _, err := svc.Edit(ctx, c.ID, Input{Title: "Anything", Slug: "spring-drive-2027", Fields: f}); !errors.Is(err, sdk.ErrAlreadyExists) {
-		t.Fatalf("edit onto a taken slug: err=%v, want ErrAlreadyExists", err)
+	if _, err := svc.Edit(ctx, c.ID, Input{Title: "Anything", Slug: "spring-drive-2027", Fields: f}); !isSlugRefusal(err, content.CodeSlugInUse) {
+		t.Fatalf("edit onto a taken slug: err=%v, want a slug %s refusal", err, content.CodeSlugInUse)
 	}
+}
+
+// isSlugRefusal reports whether err is a field refusal on slug with code.
+func isSlugRefusal(err error, code string) bool {
+	var ve *sdk.ValidationError
+	if !errors.As(err, &ve) || len(ve.Violations) != 1 {
+		return false
+	}
+	return ve.Violations[0].Field == "slug" && ve.Violations[0].Code == code
 }
 
 // recordingBus wraps a Memory bus and forces synchronous delivery so a test can

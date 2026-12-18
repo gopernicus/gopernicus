@@ -24,7 +24,7 @@ option — SQLite has no schemas (a host switches dialect by one import + one
 | `NewEntryStore` / `NewTermStore` / `NewMenuStore` / `NewAssetStore` / `NewInquiryStore` `(db *pgxdb.DB, opts ...Option)` | one store at a time, same options |
 | `Option` | construction option, applied by `Repositories` and every constructor |
 | `WithSchema(s pgxdb.Schema) Option` | places every table this store touches in `s`; never panics |
-| `StatusCheck(ctx, db *pgxdb.DB, opts ...Option) error` | boot gate: every cms table exists under the configured schema; WARNs (never fails) when 0022's retention index is missing |
+| `StatusCheck(ctx, db *pgxdb.DB, opts ...Option) error` | boot gate: every cms table and 0026's unique slug index exist under the configured schema; WARNs (never fails) when 0022's retention index is missing |
 | `ExportMigrations(dst string) error` | copies the canonical `migrations/*.sql` into the host's dir |
 | `MigrationsFS` / `MigrationsDir` | the embedded canonical migration files |
 
@@ -107,6 +107,12 @@ sets `lock_timeout = '5s'` and uses `IF NOT EXISTS`, so on a large table pre-bui
 index with `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_inquiries_created_at ON
 inquiries (created_at)` (check `pg_index.indisvalid`; drop an invalid one first) and the
 in-stream statement becomes a no-op.
+
+`0026_entries_slug_unique.sql` adds the unique `idx_entries_slug` on `(slug)`: slugs
+are unique across every content type. It is **required**: `StatusCheck` fails without
+it. On a database where two types share a slug the migration fails and rolls back
+with no ledger row; rename one entry and rerun. Find them first with
+`SELECT slug FROM entries GROUP BY slug HAVING count(*) > 1`.
 
 ## Testing
 

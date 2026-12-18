@@ -127,6 +127,11 @@ func (f *fakeEntrySvc) GetBySlug(ctx context.Context, typ, slug string) (content
 	}
 	return content.Entry{}, nil
 }
+
+// GetBySlugAnyType uses getSlugFn with an empty type.
+func (f *fakeEntrySvc) GetBySlugAnyType(ctx context.Context, slug string) (content.Entry, error) {
+	return f.GetBySlug(ctx, "", slug)
+}
 func (f *fakeEntrySvc) Delete(ctx context.Context, id string) error {
 	if f.deleteFn != nil {
 		return f.deleteFn(ctx, id)

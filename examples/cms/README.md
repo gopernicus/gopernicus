@@ -14,8 +14,10 @@ theme from `pockets/cms/views/base`, copied into `files/` and edited in place
 (stdlib `html/template`, no JavaScript), passed as `cms.Config.Theme`. See
 `ui/goth/README.md` §11 for the admin adopter guide.
 
-**Domains (from `pockets/cms`):** `content` (posts, hierarchical pages, and
-host-registered custom types via the Registry model), `taxonomy` (categories +
+**Domains (from `pockets/cms`):** `content` (articles, hierarchical pages, and
+host-registered custom types via the Registry model: this host adds a `post`
+type at the site root beside pages, `RoutePrefix: "/"`, so posts and pages share
+`/{slug}` and slugs are unique across every type), `taxonomy` (categories +
 tags), `menus` (nested nav), `media` (uploads), `messaging` (contact
 inquiries). **Surfaces:** an admin CRUD area, the admin JSON API under `/admin/api`
 (schema, entries, singletons, terms, menus, media, inquiries; same-origin only, behind
@@ -88,7 +90,7 @@ it). `make run` exports `APP_RUNTIME_MODE=development`; a direct run prefixes it
 | `CMS_MAIL_FROM`, `CMS_CONTACT_TO` | From address + operator inbox for contact inquiries |
 | `CMS_ADMIN_PATH` | the admin path; the admin API and preview move under it (default `admin`; the goth admin pages are unaffected: they sit at the root, `/{type}`, `/terms`, `/menus`, `/media`) |
 | `CMS_ADMIN_DIST` | development only: a built React admin directory, served at the admin path through `cms.AdminHandler` |
-| `CMS_ADMIN_SHOWCASE` | development only: `1` adds a `showcase` type with a field of every core kind, for the admin's browser tests |
+| `CMS_ADMIN_SHOWCASE` | development only: `1` adds a `showcase` type with a field of every core kind, served under `/showcase/{slug}` (`RoutePrefix: "showcase"`), for the admin's browser tests |
 
 ## Make targets
 

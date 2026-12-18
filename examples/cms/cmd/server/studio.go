@@ -27,7 +27,8 @@ var showcaseBlockTemplates = map[string]string{
 // admin directory, cms.AdminHandler serves it at the admin path (set
 // CMS_ADMIN_PATH=studio to keep it clear of the goth admin pages at /admin).
 // CMS_ADMIN_SHOWCASE=1 adds a "showcase" type with a field of every core kind
-// and two blocks, for the admin's browser tests. Development only.
+// and two blocks, served under /showcase/{slug}, for the admin's browser
+// tests. Development only.
 type studio struct {
 	dist     string
 	showcase bool
@@ -103,7 +104,7 @@ func showcaseBlocks() []content.BlockDef {
 
 func showcaseType() content.ContentType {
 	return content.ContentType{
-		Slug: "showcase", Singular: "Showcase", Plural: "Showcases", Routable: true,
+		Slug: "showcase", Singular: "Showcase", Plural: "Showcases", Routable: true, RoutePrefix: "showcase",
 		Templates: []string{"default", "wide"},
 		Fields: []content.FieldDef{
 			{Key: "tagline", Label: "Tagline", Kind: content.KindText, Help: "One line under the title"},
