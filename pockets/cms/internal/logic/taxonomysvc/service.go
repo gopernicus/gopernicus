@@ -16,8 +16,7 @@ type Clock func() time.Time
 
 // TermInput is a term write.
 type TermInput struct {
-	Name     string
-	ParentID string // categories only
+	Name string
 	// Slug sets the term's URL slug explicitly. Empty derives it from Name on
 	// create and keeps the current slug on edit, so a rename never moves the
 	// term's public URL.
@@ -44,7 +43,7 @@ func NewService(terms taxonomy.TermRepository, ids sdk.IDGenerator, clock Clock)
 
 // CreateTerm validates and persists a new term.
 func (s *Service) CreateTerm(ctx context.Context, kind taxonomy.Kind, in TermInput) (taxonomy.Term, error) {
-	t, err := taxonomy.NewTerm(s.ids, kind, in.Name, in.ParentID, s.clock())
+	t, err := taxonomy.NewTerm(s.ids, kind, in.Name, s.clock())
 	if err != nil {
 		return taxonomy.Term{}, err
 	}
@@ -77,7 +76,7 @@ func (s *Service) EditTerm(ctx context.Context, id string, in TermInput) (taxono
 	if err != nil {
 		return taxonomy.Term{}, err
 	}
-	if err := t.ApplyEdit(in.Name, in.ParentID, s.clock()); err != nil {
+	if err := t.ApplyEdit(in.Name, s.clock()); err != nil {
 		return taxonomy.Term{}, err
 	}
 	if in.Slug != "" {

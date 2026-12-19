@@ -3,7 +3,8 @@ package taxonomy
 import "context"
 
 // TermRepository is the app port for persisting terms. Slug uniqueness is
-// per-kind (a category and a tag may share a slug). Implemented by pocket
+// per-kind. Rows of the retired category kind are inert: Get and ListByKind
+// never return them, and they keep their entry links. Implemented by pocket
 // store adapters (pockets/cms/stores/turso) or any host-provided
 // implementation (see examples/minimal's memstore).
 type TermRepository interface {

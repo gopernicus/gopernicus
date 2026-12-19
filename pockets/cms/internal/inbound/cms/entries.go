@@ -355,15 +355,13 @@ func (h *EntryHandlers) termChoices(ctx context.Context, checked []string) []Ter
 	for _, id := range checked {
 		on[id] = true
 	}
-	var out []TermChoice
-	for _, kind := range []taxonomy.Kind{taxonomy.KindCategory, taxonomy.KindTag} {
-		terms, err := h.taxo.ListTerms(ctx, kind)
-		if err != nil {
-			return out
-		}
-		for _, t := range terms {
-			out = append(out, TermChoice{ID: t.ID, Label: string(t.Kind) + ": " + t.Name, Checked: on[t.ID]})
-		}
+	terms, err := h.taxo.ListTerms(ctx, taxonomy.KindTag)
+	if err != nil {
+		return nil
+	}
+	out := make([]TermChoice, 0, len(terms))
+	for _, t := range terms {
+		out = append(out, TermChoice{ID: t.ID, Label: string(t.Kind) + ": " + t.Name, Checked: on[t.ID]})
 	}
 	return out
 }

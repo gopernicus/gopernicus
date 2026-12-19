@@ -86,13 +86,11 @@ func Run(t testing.TB, fsys fs.FS, s Schema) map[string]string {
 			pages["single "+ct.Slug+"/"+tmpl] = p
 		}
 	}
-	for _, kind := range []taxonomy.Kind{taxonomy.KindCategory, taxonomy.KindTag} {
-		p = page(cms.PageTaxonomy)
-		p.Term = taxonomy.Term{ID: "t1", Kind: kind, Name: "News", Slug: "news"}
-		p.Heading, p.Items = string(kind)+": News", entries
-		p.Pager = cms.Pager{NextCursor: "next", HasPrev: true, PreviousCursor: "prev", BaseHref: "/" + string(kind) + "/news"}
-		pages["taxonomy "+string(kind)] = p
-	}
+	p = page(cms.PageTaxonomy)
+	p.Term = taxonomy.Term{ID: "t1", Kind: taxonomy.KindTag, Name: "News", Slug: "news"}
+	p.Heading, p.Items = "tag: News", entries
+	p.Pager = cms.Pager{NextCursor: "next", HasPrev: true, PreviousCursor: "prev", BaseHref: "/tag/news"}
+	pages["taxonomy tag"] = p
 	for _, status := range []int{http.StatusNotFound, http.StatusInternalServerError} {
 		p = page(cms.PageError)
 		p.Status, p.Heading, p.Message = status, http.StatusText(status), "message"

@@ -94,7 +94,7 @@ test("unsavedValues lists what differs, as text to copy", () => {
   };
   const fields = [{ key: "faq", label: "FAQ", kind: "list" }, { key: "tagline", label: "Tagline", kind: "text" }] as const;
   const got = unsavedValues(form, saved, { fields: fields as never }, (id) => `term ${id}`);
-  assert.deepEqual(got.map((v) => [v.key, v.label]), [["title", "Title"], ["body", "Body"], ["term_ids", "Categories and tags"], ["fields.faq", "FAQ"]]);
+  assert.deepEqual(got.map((v) => [v.key, v.label]), [["title", "Title"], ["body", "Body"], ["term_ids", "Tags"], ["fields.faq", "FAQ"]]);
   assert.equal(got[1]?.value, "Hi\nTwo parts");
   assert.equal(got[2]?.value, "term t1, term t3");
   assert.equal(got[3]?.value, JSON.stringify([{ id: "a", question: "Q?" }], null, 2));

@@ -260,7 +260,7 @@ contract:
    `GET /{$}` home. Never a wildcard `/{prefix}/{slug}`, which could conflict
    with a host pattern such as `GET /api/{path...}` and panic the mux. No entry
    of any type may take a reserved slug: the admin path's first segment,
-   `media`, `tag`, `menu`, `api`, `contact`, `category`, the goth admin's
+   `media`, `tag`, `menu`, `api`, `contact`, the goth admin's
    segments (each type's `AdminBase()`, `terms`, `menus`, `menu-items`,
    `inquiries`, `new`), every singleton type slug, and the host's own
    `Config.ReservedSlugs` (`login`, `healthz`); a root type's entries also may

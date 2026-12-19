@@ -16,6 +16,7 @@ package storetest
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"strconv"
 	"testing"
@@ -93,6 +94,7 @@ func Run(t *testing.T, newRepos func(t *testing.T) cms.Repositories) {
 		t.Run("DBGeneratedIDOnEmpty", func(t *testing.T) { testTermsDBGeneratedID(t, newRepos(t)) })
 		t.Run("SuppliedIDStoredVerbatim", func(t *testing.T) { testTermsSuppliedID(t, newRepos(t)) })
 		t.Run("ListByKindOrdered", func(t *testing.T) { testTermsListByKind(t, newRepos(t)) })
+		t.Run("CategoriesInert", func(t *testing.T) { testTermsCategoriesInert(t, newRepos(t)) })
 	})
 
 	t.Run("Menus", func(t *testing.T) {
@@ -363,7 +365,7 @@ func testEntriesTerms(t *testing.T, repos cms.Repositories) {
 	ctx := context.Background()
 	entries := repos.Entries
 
-	term, err := taxonomy.NewTerm(ids, taxonomy.KindTag, "News", "", suiteBase)
+	term, err := taxonomy.NewTerm(ids, taxonomy.KindTag, "News", suiteBase)
 	if err != nil {
 		t.Fatalf("NewTerm: %v", err)
 	}
@@ -525,7 +527,7 @@ func testTermsCRUD(t *testing.T, repos cms.Repositories) {
 	ctx := context.Background()
 	repo := repos.Terms
 
-	term, err := taxonomy.NewTerm(ids, taxonomy.KindCategory, "News", "", suiteBase)
+	term, err := taxonomy.NewTerm(ids, taxonomy.KindTag, "News", suiteBase)
 	if err != nil {
 		t.Fatalf("NewTerm: %v", err)
 	}
@@ -538,12 +540,12 @@ func testTermsCRUD(t *testing.T, repos cms.Repositories) {
 	if err != nil || got.Name != "News" {
 		t.Fatalf("Get: name=%q err=%v", got.Name, err)
 	}
-	bySlug, err := repo.GetBySlug(ctx, taxonomy.KindCategory, created.Slug)
+	bySlug, err := repo.GetBySlug(ctx, taxonomy.KindTag, created.Slug)
 	if err != nil || bySlug.ID != created.ID {
 		t.Fatalf("GetBySlug: id=%q err=%v", bySlug.ID, err)
 	}
 
-	if err := got.ApplyEdit("Announcements", "", suiteBase.Add(time.Minute)); err != nil {
+	if err := got.ApplyEdit("Announcements", suiteBase.Add(time.Minute)); err != nil {
 		t.Fatalf("ApplyEdit: %v", err)
 	}
 	if _, err := repo.Update(ctx, created.ID, got); err != nil {
@@ -554,7 +556,7 @@ func testTermsCRUD(t *testing.T, repos cms.Repositories) {
 		t.Fatalf("Get after Update: name=%q err=%v", reget.Name, err)
 	}
 
-	list, err := repo.ListByKind(ctx, taxonomy.KindCategory)
+	list, err := repo.ListByKind(ctx, taxonomy.KindTag)
 	if err != nil || len(list) != 1 || list[0].ID != created.ID {
 		t.Fatalf("ListByKind: %v (err=%v)", list, err)
 	}
@@ -577,7 +579,7 @@ func testTermsAbsent(t *testing.T, repos cms.Repositories) {
 	if _, err := repo.GetBySlug(ctx, taxonomy.KindTag, "nope"); !errors.Is(err, sdk.ErrNotFound) {
 		t.Errorf("GetBySlug(absent): err=%v, want ErrNotFound", err)
 	}
-	absent, _ := taxonomy.NewTerm(ids, taxonomy.KindTag, "Ghost", "", suiteBase)
+	absent, _ := taxonomy.NewTerm(ids, taxonomy.KindTag, "Ghost", suiteBase)
 	if _, err := repo.Update(ctx, "nope", absent); !errors.Is(err, sdk.ErrNotFound) {
 		t.Errorf("Update(absent): err=%v, want ErrNotFound", err)
 	}
@@ -587,22 +589,21 @@ func testTermsUniqueness(t *testing.T, repos cms.Repositories) {
 	ctx := context.Background()
 	repo := repos.Terms
 
-	t1, _ := taxonomy.NewTerm(ids, taxonomy.KindCategory, "Duplicate", "", suiteBase)
+	t1, _ := taxonomy.NewTerm(ids, taxonomy.KindTag, "Duplicate", suiteBase)
 	if _, err := repo.Create(ctx, t1); err != nil {
 		t.Fatalf("first Create: %v", err)
 	}
-	t2, _ := taxonomy.NewTerm(ids, taxonomy.KindCategory, "Duplicate", "", suiteBase)
+	t2, _ := taxonomy.NewTerm(ids, taxonomy.KindTag, "Duplicate", suiteBase)
 	if _, err := repo.Create(ctx, t2); !errors.Is(err, sdk.ErrAlreadyExists) {
 		t.Errorf("Create colliding (kind,slug): err=%v, want ErrAlreadyExists", err)
 	}
 	// Same slug under a different kind does not collide — uniqueness is (kind,slug).
-	t3, _ := taxonomy.NewTerm(ids, taxonomy.KindTag, "Duplicate", "", suiteBase)
-	if _, err := repo.Create(ctx, t3); err != nil {
+	if _, err := repo.Create(ctx, legacyCategory("Duplicate")); err != nil {
 		t.Errorf("Create same slug different kind: err=%v, want nil", err)
 	}
 
 	// Update onto a taken (kind,slug) collides too, and leaves the term as it was.
-	t4, _ := taxonomy.NewTerm(ids, taxonomy.KindCategory, "Other", "", suiteBase)
+	t4, _ := taxonomy.NewTerm(ids, taxonomy.KindTag, "Other", suiteBase)
 	other, err := repo.Create(ctx, t4)
 	if err != nil {
 		t.Fatalf("Create other: %v", err)
@@ -628,18 +629,17 @@ func testTermsListByKind(t *testing.T, repos cms.Repositories) {
 	repo := repos.Terms
 
 	for _, name := range []string{"Zebra", "Apple", "Mango"} {
-		term, _ := taxonomy.NewTerm(ids, taxonomy.KindCategory, name, "", suiteBase)
+		term, _ := taxonomy.NewTerm(ids, taxonomy.KindTag, name, suiteBase)
 		if _, err := repo.Create(ctx, term); err != nil {
 			t.Fatalf("Create %s: %v", name, err)
 		}
 	}
-	// A tag should not appear in the category list.
-	tag, _ := taxonomy.NewTerm(ids, taxonomy.KindTag, "Sidebar", "", suiteBase)
-	if _, err := repo.Create(ctx, tag); err != nil {
-		t.Fatalf("Create tag: %v", err)
+	// A category row should not appear in the tag list.
+	if _, err := repo.Create(ctx, legacyCategory("Sidebar")); err != nil {
+		t.Fatalf("Create category: %v", err)
 	}
 
-	list, err := repo.ListByKind(ctx, taxonomy.KindCategory)
+	list, err := repo.ListByKind(ctx, taxonomy.KindTag)
 	if err != nil {
 		t.Fatalf("ListByKind: %v", err)
 	}
@@ -650,6 +650,82 @@ func testTermsListByKind(t *testing.T, repos cms.Repositories) {
 	for i, name := range want {
 		if list[i].Name != name {
 			t.Errorf("ListByKind[%d].Name = %q, want %q (ordered by name)", i, list[i].Name, name)
+		}
+	}
+}
+
+// legacyCategory is a term row of the retired category kind, written straight
+// through Create as pre-0.5 data would sit in a store. The domain cannot mint
+// one.
+func legacyCategory(name string) taxonomy.Term {
+	return taxonomy.Term{
+		ID: ids.MustGenerate(), Kind: taxonomy.Kind("category"), Slug: sdk.Slugify(name), Name: name,
+		CreatedAt: suiteBase, UpdatedAt: suiteBase,
+	}
+}
+
+// testTermsCategoriesInert: a category row and its entry links survive, but
+// no read returns them, and SetTerms replaces tag links only.
+func testTermsCategoriesInert(t *testing.T, repos cms.Repositories) {
+	ctx := context.Background()
+
+	cat, err := repos.Terms.Create(ctx, legacyCategory("News"))
+	if err != nil {
+		t.Fatalf("Create category: %v", err)
+	}
+	tag, _ := taxonomy.NewTerm(ids, taxonomy.KindTag, "Go", suiteBase)
+	if tag, err = repos.Terms.Create(ctx, tag); err != nil {
+		t.Fatalf("Create tag: %v", err)
+	}
+	e := newEntry("e-inert", "article", "inert", "Inert", content.StatusPublished, suiteBase)
+	if _, err := repos.Entries.Create(ctx, e); err != nil {
+		t.Fatalf("Create entry: %v", err)
+	}
+	// The link a pre-0.5 save left behind.
+	if err := repos.Entries.SetTerms(ctx, e.ID, []string{cat.ID}); err != nil {
+		t.Fatalf("SetTerms category: %v", err)
+	}
+
+	if _, err := repos.Terms.Get(ctx, cat.ID); !errors.Is(err, sdk.ErrNotFound) {
+		t.Errorf("Get(category): err=%v, want ErrNotFound", err)
+	}
+	if list, err := repos.Terms.ListByKind(ctx, taxonomy.Kind("category")); err != nil || len(list) != 0 {
+		t.Errorf("ListByKind(category) = %v (err %v), want none", list, err)
+	}
+	if list, err := repos.Terms.ListByKind(ctx, taxonomy.KindTag); err != nil || len(list) != 1 || list[0].ID != tag.ID {
+		t.Errorf("ListByKind(tag) = %v (err %v), want only the tag", list, err)
+	}
+
+	// Saving tags keeps the category link and hides it from the entry. A set
+	// naming the category again (a restored revision) is not a conflict.
+	for _, set := range [][]string{{tag.ID}, {tag.ID, cat.ID}, nil} {
+		if err := repos.Entries.SetTerms(ctx, e.ID, set); err != nil {
+			t.Fatalf("SetTerms(%v): %v", set, err)
+		}
+		got, err := repos.Entries.Get(ctx, e.ID)
+		if err != nil {
+			t.Fatalf("Get entry: %v", err)
+		}
+		var want []string
+		if len(set) > 0 {
+			want = []string{tag.ID}
+		}
+		if !slices.Equal(got.TermIDs, want) {
+			t.Errorf("after SetTerms(%v): TermIDs = %v, want %v", set, got.TermIDs, want)
+		}
+		page, err := repos.Entries.ListByTerm(ctx, cat.ID, content.EntryQuery{Type: "article", Request: listing.Request{Limit: 10}})
+		if err != nil {
+			t.Fatalf("ListByTerm(category): %v", err)
+		}
+		assertSameIDs(t, page.Items, []string{e.ID})
+	}
+	page, err := repos.Entries.List(ctx, content.EntryQuery{Type: "article", Request: listing.Request{Limit: 10}})
+	if err != nil || len(page.Items) != 1 {
+		t.Fatalf("List = %v (err %v)", page.Items, err)
+	}
+	for _, id := range page.Items[0].TermIDs {
+		if id == cat.ID {
+			t.Errorf("List hydrated the category link: %v", page.Items[0].TermIDs)
 		}
 	}
 }
@@ -1059,7 +1135,7 @@ func testEntriesDBGeneratedID(t *testing.T, repos cms.Repositories) {
 
 func testTermsDBGeneratedID(t *testing.T, repos cms.Repositories) {
 	ctx := context.Background()
-	term, err := taxonomy.NewTerm(dbIDs, taxonomy.KindCategory, "DB Gen", "", suiteBase)
+	term, err := taxonomy.NewTerm(dbIDs, taxonomy.KindTag, "DB Gen", suiteBase)
 	if err != nil {
 		t.Fatalf("NewTerm: %v", err)
 	}
@@ -1193,7 +1269,7 @@ func countingIDs(prefix string) sdk.IDGenerator {
 
 func testTermsSuppliedID(t *testing.T, repos cms.Repositories) {
 	ctx := context.Background()
-	term, err := taxonomy.NewTerm(countingIDs("verbatim-term"), taxonomy.KindCategory, "Supplied", "", suiteBase)
+	term, err := taxonomy.NewTerm(countingIDs("verbatim-term"), taxonomy.KindTag, "Supplied", suiteBase)
 	if err != nil {
 		t.Fatalf("NewTerm: %v", err)
 	}

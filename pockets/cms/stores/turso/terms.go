@@ -21,7 +21,9 @@ func NewTermStore(db *tursodb.DB) *TermStore {
 	return &TermStore{db: db}
 }
 
-const termColumns = "id, kind, slug, name, parent_id, created_at, updated_at"
+// termColumns omits parent_id: categories are retired and tags are flat, so
+// the column keeps its empty default.
+const termColumns = "id, kind, slug, name, created_at, updated_at"
 
 // termRow is the store-local, db-tagged projection of a terms row.
 type termRow struct {
@@ -29,7 +31,6 @@ type termRow struct {
 	Kind      string       `db:"kind"`
 	Slug      string       `db:"slug"`
 	Name      string       `db:"name"`
-	ParentID  string       `db:"parent_id"`
 	CreatedAt tursodb.Time `db:"created_at"`
 	UpdatedAt tursodb.Time `db:"updated_at"`
 }
@@ -40,7 +41,6 @@ func (r termRow) toDomain() taxonomy.Term {
 		Kind:      taxonomy.Kind(r.Kind),
 		Slug:      r.Slug,
 		Name:      r.Name,
-		ParentID:  r.ParentID,
 		CreatedAt: r.CreatedAt.Time,
 		UpdatedAt: r.UpdatedAt.Time,
 	}
@@ -51,18 +51,18 @@ func (s *TermStore) Create(ctx context.Context, t taxonomy.Term) (taxonomy.Term,
 	// Empty ID → the sdk.DatabaseID strategy (amended D10): omit the id
 	// column so the schema default generates the key, read back with RETURNING.
 	if t.ID == "" {
-		const q = `INSERT INTO terms (kind, slug, name, parent_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id`
+		const q = `INSERT INTO terms (kind, slug, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?) RETURNING id`
 		if err := s.db.QueryRow(ctx, q,
-			string(t.Kind), t.Slug, t.Name, t.ParentID,
+			string(t.Kind), t.Slug, t.Name,
 			tursodb.FormatTime(t.CreatedAt), tursodb.FormatTime(t.UpdatedAt),
 		).Scan(&t.ID); err != nil {
 			return taxonomy.Term{}, tursodb.MapError(err)
 		}
 		return t, nil
 	}
-	const q = `INSERT INTO terms (` + termColumns + `) VALUES (?, ?, ?, ?, ?, ?, ?)`
+	const q = `INSERT INTO terms (` + termColumns + `) VALUES (?, ?, ?, ?, ?, ?)`
 	_, err := s.db.Exec(ctx, q,
-		t.ID, string(t.Kind), t.Slug, t.Name, t.ParentID,
+		t.ID, string(t.Kind), t.Slug, t.Name,
 		tursodb.FormatTime(t.CreatedAt), tursodb.FormatTime(t.UpdatedAt),
 	)
 	if err != nil {
@@ -73,9 +73,9 @@ func (s *TermStore) Create(ctx context.Context, t taxonomy.Term) (taxonomy.Term,
 
 // Update persists changes to the term with the given id.
 func (s *TermStore) Update(ctx context.Context, id string, t taxonomy.Term) (taxonomy.Term, error) {
-	const q = `UPDATE terms SET kind=?, slug=?, name=?, parent_id=?, updated_at=? WHERE id=?`
+	const q = `UPDATE terms SET kind=?, slug=?, name=?, updated_at=? WHERE id=?`
 	n, err := tursodb.ExecAffecting(ctx, s.db, q,
-		string(t.Kind), t.Slug, t.Name, t.ParentID, tursodb.FormatTime(t.UpdatedAt), id,
+		string(t.Kind), t.Slug, t.Name, tursodb.FormatTime(t.UpdatedAt), id,
 	)
 	if err != nil {
 		return taxonomy.Term{}, err
@@ -86,9 +86,9 @@ func (s *TermStore) Update(ctx context.Context, id string, t taxonomy.Term) (tax
 	return t, nil
 }
 
-// Get returns the term with the given id, or sdk.ErrNotFound.
+// Get returns the tag with the given id, or sdk.ErrNotFound.
 func (s *TermStore) Get(ctx context.Context, id string) (taxonomy.Term, error) {
-	const q = `SELECT ` + termColumns + ` FROM terms WHERE id = ?`
+	const q = `SELECT ` + termColumns + ` FROM terms WHERE id = ? AND kind = 'tag'`
 	row, err := tursodb.QueryOne[termRow](ctx, s.db, q, id)
 	if err != nil {
 		return taxonomy.Term{}, err
@@ -106,9 +106,10 @@ func (s *TermStore) GetBySlug(ctx context.Context, kind taxonomy.Kind, slug stri
 	return row.toDomain(), nil
 }
 
-// ListByKind returns all terms of a kind, ordered by name.
+// ListByKind returns all terms of a kind, ordered by name. Only tags are
+// returned: a retired kind lists nothing.
 func (s *TermStore) ListByKind(ctx context.Context, kind taxonomy.Kind) ([]taxonomy.Term, error) {
-	const q = `SELECT ` + termColumns + ` FROM terms WHERE kind = ? ORDER BY name`
+	const q = `SELECT ` + termColumns + ` FROM terms WHERE kind = ? AND kind = 'tag' ORDER BY name`
 	rows, err := s.db.Query(ctx, q, string(kind))
 	if err != nil {
 		return nil, err

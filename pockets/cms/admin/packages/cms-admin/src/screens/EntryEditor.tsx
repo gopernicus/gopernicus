@@ -16,7 +16,7 @@ import { AutosaveScheduler, autosaveText, retryable, type AutosaveKind, type Pha
 import { statusOf } from "../boot.ts";
 import { editableType, ScreenTitle, SessionEnded, useAdmin } from "../context.tsx";
 import {
-  adoptSaved, clearFieldErrors, formFromEntry, inputFromForm, renderedSpine, routeErrors, sameForm, unsavedValues,
+  adoptSaved, clearFieldErrors, formFromEntry, inputFromForm, renderedSpine, routeErrors, sameForm, titleSlug, unsavedValues,
   type EntryForm, type RoutedErrors, type SpineField, type UnsavedValue,
 } from "../entryForm.ts";
 import { useLeaveGuard, useRouter, type Settled } from "../router.tsx";
@@ -39,7 +39,6 @@ interface Loaded {
    * cannot change.
    */
   echo: EntryForm | null;
-  categories: Term[];
   tags: Term[];
 }
 
@@ -47,7 +46,6 @@ interface Initial {
   entry: Entry;
   form: EntryForm;
   token: string;
-  categories: Term[];
   tags: Term[];
 }
 
@@ -130,15 +128,15 @@ export function EntryEditor({ type, id }: { type: string; id: string }) {
     // The token comes from GET draft (null, a 404, means none), never from
     // the entry's updated_at.
     initial.current ??= Promise.all([
-      client.entries.get(id), client.terms.list("category"), client.terms.list("tag"),
+      client.entries.get(id), client.terms.list(),
       workingCopy ? client.drafts.get(id) : Promise.resolve(null),
-    ]).then(([entry, categories, tags, draft]) => ({
-      entry, form: formFromEntry(entry, draft), token: draft?.updated_at ?? "", categories: categories.items, tags: tags.items,
+    ]).then(([entry, tags, draft]) => ({
+      entry, form: formFromEntry(entry, draft), token: draft?.updated_at ?? "", tags: tags.items,
     }));
     initial.current.then((i) => {
       if (!live) return;
       token.current = i.token;
-      commit({ entry: i.entry, saved: i.form, echo: null, categories: i.categories, tags: i.tags });
+      commit({ entry: i.entry, saved: i.form, echo: null, tags: i.tags });
       setForm(i.form);
     }, (err: unknown) => {
       if (!live) return;
@@ -298,7 +296,7 @@ export function EntryEditor({ type, id }: { type: string; id: string }) {
   /** Shows the stale dialog with this tab's unsaved values; the scheduler already stopped saving. */
   function showStale() {
     const { form: f, loaded: l } = latest.current;
-    const names = new Map([...(l?.categories ?? []), ...(l?.tags ?? [])].map((t) => [t.id, t.name]));
+    const names = new Map((l?.tags ?? []).map((t) => [t.id, t.name]));
     setStaleValues(f && l ? unsavedValues(f, l.saved, ct, (tid) => names.get(tid) ?? tid) : []);
     setStaleOpen(true);
     setState("");
@@ -662,8 +660,8 @@ export function EntryEditor({ type, id }: { type: string; id: string }) {
                     )}
                   </section>
                 )}
-                <TermBoxes legend="Categories" terms={loaded.categories} tree value={form.term_ids} onChange={(v) => set("term_ids", v)} />
-                <TermBoxes legend="Tags" terms={loaded.tags} value={form.term_ids} onChange={(v) => set("term_ids", v)} />
+                <TagBoxes tags={loaded.tags} value={form.term_ids} onChange={(v) => set("term_ids", v)}
+                  onCreated={(t) => { const l = latest.current.loaded; if (l) commit({ ...l, tags: byName([...l.tags, t]) }); }} />
               </div>
             </div>
           </form>
@@ -795,37 +793,99 @@ function ParentField({ type, self, value, onChange, error }: {
   );
 }
 
-/** Checkboxes for a term kind: categories as a tree by parent, tags flat. */
-function TermBoxes({ legend, terms, value, onChange, tree }: {
-  legend: string; terms: Term[]; value: string[]; onChange(v: string[]): void; tree?: boolean;
+/** Sorts tags by name, as the server lists them. */
+function byName(tags: Term[]): Term[] {
+  return [...tags].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+/**
+ * The tag checkboxes, and "Add tag", which creates a tag in place and ticks
+ * it. A name that matches a tag already listed ticks that tag instead. The
+ * box sits inside the editor's form, so Enter in it adds the tag rather than
+ * submitting the form, and never while an IME is composing.
+ */
+function TagBoxes({ tags, value, onChange, onCreated }: {
+  tags: Term[]; value: string[]; onChange(v: string[]): void; onCreated(t: Term): void;
 }) {
+  const { client } = useAdmin();
+  const { announce } = useKit();
   const prefix = useId();
+  const [name, setName] = useState("");
+  const [error, setError] = useState<ReactNode>("");
+  const [busy, setBusy] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
   const chosen = new Set(value);
   const toggle = (id: string, on: boolean) => onChange(on ? [...value, id] : value.filter((v) => v !== id));
-  const children = (parent: string) => terms.filter((t) => (tree ? t.parent_id : "") === parent
-    || (tree && parent === "" && t.parent_id !== "" && !terms.some((p) => p.id === t.parent_id)));
-  const render = (parent: string): ReactNode => {
-    const level = children(parent);
-    if (level.length === 0) return null;
-    return (
-      <ul className="gp-terms">
-        {level.map((t) => (
-          <li key={t.id}>
-            <span className="gp-field--inline">
-              <input id={`${prefix}-${t.id}`} type="checkbox" className="gp-checkbox" checked={chosen.has(t.id)}
-                onChange={(e) => toggle(t.id, e.target.checked)} />
-              <label htmlFor={`${prefix}-${t.id}`}>{t.name}</label>
-            </span>
-            {tree && render(t.id)}
-          </li>
-        ))}
-      </ul>
-    );
-  };
+  const tick = (id: string) => { if (!chosen.has(id)) onChange([...value, id]); };
+
+  async function add() {
+    if (busy) return;
+    const n = name.trim();
+    if (!n) {
+      setError("Enter a tag name.");
+      input.current?.focus();
+      return;
+    }
+    const slug = titleSlug(n);
+    const existing = tags.find((t) => t.name.toLowerCase() === n.toLowerCase() || (slug !== "" && t.slug === slug));
+    if (existing) {
+      tick(existing.id);
+      setName("");
+      setError("");
+      announce(`Tag ${existing.name} ticked.`);
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const t = await client.terms.create({ name: n });
+      onCreated(t);
+      tick(t.id);
+      setName("");
+      announce(`Tag ${t.name} added.`);
+    } catch (err) {
+      const s = statusOf(err);
+      setError(s === 401 ? <SessionEnded /> : s === 403 ? `You can't add tags: ${formMessage(err)}` : `Couldn't add the tag: ${formMessage(err)}`);
+      input.current?.focus();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const errorId = `${prefix}-add-error`;
   return (
     <fieldset className="gp-panel gp-panel--terms">
-      <legend className="gp-panel__title">{legend}</legend>
-      {terms.length === 0 ? <p className="gp-help">No {legend.toLowerCase()} yet.</p> : render("")}
+      <legend className="gp-panel__title">Tags</legend>
+      {tags.length === 0 ? <p className="gp-help">No tags yet.</p> : (
+        <ul className="gp-terms">
+          {tags.map((t) => (
+            <li key={t.id}>
+              <span className="gp-field--inline">
+                <input id={`${prefix}-${t.id}`} type="checkbox" className="gp-checkbox" checked={chosen.has(t.id)}
+                  onChange={(e) => toggle(t.id, e.target.checked)} />
+                <label htmlFor={`${prefix}-${t.id}`}>{t.name}</label>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="gp-field gp-terms__add">
+        <label htmlFor={`${prefix}-add`}>New tag</label>
+        <div className="gp-terms__add-row">
+          <input ref={input} id={`${prefix}-add`} type="text" className="gp-input" autoComplete="off" enterKeyHint="done"
+            aria-invalid={error ? true : undefined} aria-describedby={error ? errorId : undefined} value={name}
+            onChange={(e) => { setName(e.target.value); setError(""); }}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter") return;
+              // Enter would submit the editor's form; it adds the tag instead.
+              e.preventDefault();
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              void add();
+            }} />
+          <button type="button" className="gp-button" aria-busy={busy} onClick={() => void add()}>Add tag</button>
+        </div>
+        {error && <p id={errorId} className="gp-error">{error}</p>}
+      </div>
     </fieldset>
   );
 }

@@ -88,10 +88,10 @@ found, with no redirect.
 | `/` | Home: every content type, with its list and a new entry |
 | `/content/{type}` | The type's entries: search (`q`), status and order, kept in the URL query so Back restores them; "Load more" |
 | `/content/{type}/new` | Create an entry from a title |
-| `/content/{type}/{id}` | The entry editor: autosave, Publish, preview, delete |
+| `/content/{type}/{id}` | The entry editor: autosave, Publish, preview, delete; tags ticked in the sidebar, and "Add tag" makes one in place |
 | `/settings/{type}` | A singleton type's settings (reserved; not built) |
 | `/media` | Media library (reserved; not built) |
-| `/tags` | Tags (reserved; not built) |
+| `/tags` | Tags: add, rename, edit the slug (it moves the tag's public URL, `/tag/{slug}`), delete |
 | `/menus`, `/menus/{id}` | Menus (reserved; not built) |
 | `/inquiries`, `/inquiries/{id}` | Inquiries (reserved; not built) |
 | `/plugins/{name}/…` | Plugin screens (reserved) |
@@ -107,8 +107,8 @@ The admin's browser leg starts `examples/cms` on a fresh local libsql file
 type with a field of every core kind) and `CMS_ADMIN_DIST` pointing at the
 bundle `e2e/build.mjs` writes for the base path `/studio`. It covers list,
 create, every field kind, save, reload, publish, the public page, a
-server-side field error, delete, a keyboard-only pass, axe on every screen
-and the CSP:
+server-side field error, delete, tags (add, rename, slug, delete, and "Add tag"
+in the editor), a keyboard-only pass, axe on every screen and the CSP:
 
 ```sh
 cd packages/cms-admin

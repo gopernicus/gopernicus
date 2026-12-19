@@ -119,7 +119,7 @@ func TestTermRepo_CreateGetListDelete(t *testing.T) {
 	ctx := context.Background()
 	repos := New().Repositories()
 
-	term, err := taxonomy.NewTerm(ids, taxonomy.KindCategory, "News", "", now)
+	term, err := taxonomy.NewTerm(ids, taxonomy.KindTag, "News", now)
 	if err != nil {
 		t.Fatalf("NewTerm() error = %v", err)
 	}
@@ -136,7 +136,7 @@ func TestTermRepo_CreateGetListDelete(t *testing.T) {
 		t.Errorf("Get() Name = %q, want %q", got.Name, "News")
 	}
 
-	list, err := repos.Terms.ListByKind(ctx, taxonomy.KindCategory)
+	list, err := repos.Terms.ListByKind(ctx, taxonomy.KindTag)
 	if err != nil {
 		t.Fatalf("ListByKind() error = %v", err)
 	}
@@ -171,11 +171,11 @@ func TestTermRepo_KindSlugCollision(t *testing.T) {
 	ctx := context.Background()
 	repos := New().Repositories()
 
-	t1, _ := taxonomy.NewTerm(ids, taxonomy.KindCategory, "Duplicate Name", "", now)
+	t1, _ := taxonomy.NewTerm(ids, taxonomy.KindTag, "Duplicate Name", now)
 	if _, err := repos.Terms.Create(ctx, t1); err != nil {
 		t.Fatalf("first Create() error = %v", err)
 	}
-	t2, _ := taxonomy.NewTerm(ids, taxonomy.KindCategory, "Duplicate Name", "", now)
+	t2, _ := taxonomy.NewTerm(ids, taxonomy.KindTag, "Duplicate Name", now)
 	if _, err := repos.Terms.Create(ctx, t2); !errors.Is(err, sdk.ErrAlreadyExists) {
 		t.Errorf("second Create() with colliding (kind,slug) error = %v, want sdk.ErrAlreadyExists", err)
 	}

@@ -19,7 +19,7 @@ type ContactModel struct {
 // TermChoice is a taxonomy term checkbox in the entry form.
 type TermChoice struct {
 	ID      string
-	Label   string // e.g. "category: News" / "tag: go"
+	Label   string // e.g. "tag: go"
 	Checked bool
 }
 
