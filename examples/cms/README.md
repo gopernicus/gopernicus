@@ -17,8 +17,8 @@ theme from `pockets/cms/views/base`, copied into `files/` and edited in place
 **Domains (from `pockets/cms`):** `content` (articles, hierarchical pages, and
 host-registered custom types via the Registry model: this host adds a `post`
 type at the site root beside pages, `RoutePrefix: "/"`, so posts and pages share
-`/{slug}` and slugs are unique across every type), `taxonomy` (categories +
-tags), `menus` (nested nav), `media` (uploads), `messaging` (contact
+`/{slug}` and slugs are unique across every type), `taxonomy` (tags, with a
+public archive at `/tag/{slug}`), `menus` (nested nav), `media` (uploads), `messaging` (contact
 inquiries). **Surfaces:** an admin CRUD area, the admin JSON API under `/admin/api`
 (schema, entries, singletons, terms, menus, media, inquiries; same-origin only, behind
 the same admin gate; a successful write clears the cached public pages) that the

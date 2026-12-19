@@ -146,11 +146,6 @@ func (h *PublicHandlers) single(w http.ResponseWriter, r *http.Request, ct conte
 	h.render(w, r, p)
 }
 
-// Category renders the archive for a category slug.
-func (h *PublicHandlers) Category(w http.ResponseWriter, r *http.Request) {
-	h.archive(w, r, taxonomy.KindCategory)
-}
-
 // Tag renders the archive for a tag slug.
 func (h *PublicHandlers) Tag(w http.ResponseWriter, r *http.Request) {
 	h.archive(w, r, taxonomy.KindTag)

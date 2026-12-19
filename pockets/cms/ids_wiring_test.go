@@ -160,7 +160,7 @@ func createEveryEntity(t *testing.T, ids sdk.IDGenerator) minted {
 	}
 
 	postForm(t, mux, "/articles", url.Values{"title": {"Hello"}})
-	postForm(t, mux, "/terms", url.Values{"kind": {string(taxonomy.KindCategory)}, "name": {"News"}})
+	postForm(t, mux, "/terms", url.Values{"kind": {string(taxonomy.KindTag)}, "name": {"News"}})
 	postForm(t, mux, "/menus", url.Values{"name": {"Main"}})
 	postForm(t, mux, "/menus/"+m.menu+"/items", url.Values{"label": {"Home"}, "url": {"/"}})
 

@@ -82,32 +82,28 @@ func TestService_Terms(t *testing.T) {
 	ctx := context.Background()
 	svc := NewService(newFakeTerms(), sdk.IDGenerator{}, clock(time.Date(2026, 6, 22, 0, 0, 0, 0, time.UTC)))
 
-	cat, err := svc.CreateTerm(ctx, taxonomy.KindCategory, TermInput{Name: "News & Updates"})
-	if err != nil {
-		t.Fatalf("create category: %v", err)
-	}
-	if cat.Slug != "news-updates" || cat.Kind != taxonomy.KindCategory {
-		t.Errorf("unexpected category: %+v", cat)
-	}
-
-	// A tag may share the slug of a category (uniqueness is per-kind).
-	tag, err := svc.CreateTerm(ctx, taxonomy.KindTag, TermInput{Name: "News Updates", ParentID: "parent-ignored"})
+	cat, err := svc.CreateTerm(ctx, taxonomy.KindTag, TermInput{Name: "News & Updates"})
 	if err != nil {
 		t.Fatalf("create tag: %v", err)
 	}
-	if tag.Slug != "news-updates" || tag.ParentID != "" {
-		t.Errorf("tag should be flat with shared slug: %+v", tag)
+	if cat.Slug != "news-updates" || cat.Kind != taxonomy.KindTag {
+		t.Errorf("unexpected tag: %+v", cat)
+	}
+
+	// The retired category kind is refused.
+	if _, err := svc.CreateTerm(ctx, taxonomy.Kind("category"), TermInput{Name: "News"}); !errors.Is(err, sdk.ErrInvalidInput) {
+		t.Errorf("create category: err=%v, want ErrInvalidInput", err)
 	}
 
 	// Get + by slug.
-	if got, err := svc.GetTermBySlug(ctx, taxonomy.KindCategory, "news-updates"); err != nil || got.ID != cat.ID {
-		t.Fatalf("get category by slug: %v %+v", err, got)
+	if got, err := svc.GetTermBySlug(ctx, taxonomy.KindTag, "news-updates"); err != nil || got.ID != cat.ID {
+		t.Fatalf("get tag by slug: %v %+v", err, got)
 	}
 
 	// List by kind.
-	cats, err := svc.ListTerms(ctx, taxonomy.KindCategory)
-	if err != nil || len(cats) != 1 {
-		t.Fatalf("list categories: %v %+v", err, cats)
+	tags, err := svc.ListTerms(ctx, taxonomy.KindTag)
+	if err != nil || len(tags) != 1 {
+		t.Fatalf("list tags: %v %+v", err, tags)
 	}
 
 	// Edit: a rename keeps the slug.
@@ -147,7 +143,7 @@ func TestService_TermSlugIsStableAndExplicit(t *testing.T) {
 	ctx := context.Background()
 	svc := NewService(newFakeTerms(), sdk.IDGenerator{}, clock(time.Now()))
 
-	news, err := svc.CreateTerm(ctx, taxonomy.KindCategory, TermInput{Name: "News", Slug: "Latest News"})
+	news, err := svc.CreateTerm(ctx, taxonomy.KindTag, TermInput{Name: "News", Slug: "Latest News"})
 	if err != nil || news.Slug != "latest-news" {
 		t.Fatalf("create with slug: %v %+v", err, news)
 	}
@@ -162,7 +158,7 @@ func TestService_TermSlugIsStableAndExplicit(t *testing.T) {
 	if _, err := svc.EditTerm(ctx, news.ID, TermInput{Name: "Updates", Slug: "!!!"}); !errors.Is(err, sdk.ErrInvalidInput) {
 		t.Errorf("unsluggable slug: %v", err)
 	}
-	other, err := svc.CreateTerm(ctx, taxonomy.KindCategory, TermInput{Name: "Events"})
+	other, err := svc.CreateTerm(ctx, taxonomy.KindTag, TermInput{Name: "Events"})
 	if err != nil {
 		t.Fatal(err)
 	}

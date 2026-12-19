@@ -26,6 +26,11 @@ func NewEntryStore(db *tursodb.DB) *EntryStore {
 	return &EntryStore{db: db}
 }
 
+// notOtherKind is the entry_terms predicate that leaves out links to a term
+// of a kind other than tag (the retired category). A link to no term row
+// passes, as before.
+const notOtherKind = "term_id NOT IN (SELECT id FROM terms WHERE kind <> 'tag')"
+
 const entryColumns = "id, type, slug, title, status, body, excerpt, author, template, parent_id, menu_order, published_at, created_at, updated_at"
 
 // entryRow is the store-local, db-tagged projection of an entries spine row
@@ -277,14 +282,16 @@ func (s *EntryStore) listWhere(ctx context.Context, where string, args []any, q 
 	return domainPage, nil
 }
 
-// SetTerms replaces the entry's taxonomy associations in a single transaction.
+// SetTerms replaces the entry's tag associations in a single transaction.
+// Links to a term of another kind (the retired category) are kept, so the
+// insert skips one it already holds.
 func (s *EntryStore) SetTerms(ctx context.Context, entryID string, termIDs []string) error {
 	return s.db.InTx(ctx, func(tx *tursodb.Tx) error {
-		if _, err := tx.Exec(ctx, "DELETE FROM entry_terms WHERE entry_id = ?", entryID); err != nil {
+		if _, err := tx.Exec(ctx, "DELETE FROM entry_terms WHERE entry_id = ? AND "+notOtherKind, entryID); err != nil {
 			return err
 		}
 		for _, tid := range termIDs {
-			if _, err := tx.Exec(ctx, "INSERT INTO entry_terms (entry_id, term_id) VALUES (?, ?)", entryID, tid); err != nil {
+			if _, err := tx.Exec(ctx, "INSERT OR IGNORE INTO entry_terms (entry_id, term_id) VALUES (?, ?)", entryID, tid); err != nil {
 				return err
 			}
 		}
@@ -323,9 +330,10 @@ func (s *EntryStore) loadFields(ctx context.Context, entryID string) (content.Fi
 	return fields, rows.Err()
 }
 
-// loadTermIDs returns the taxonomy term IDs associated with entryID.
+// loadTermIDs returns the tag IDs associated with entryID; links to a term of
+// another kind are not read.
 func (s *EntryStore) loadTermIDs(ctx context.Context, entryID string) ([]string, error) {
-	rows, err := s.db.Query(ctx, "SELECT term_id FROM entry_terms WHERE entry_id = ? ORDER BY term_id", entryID)
+	rows, err := s.db.Query(ctx, "SELECT term_id FROM entry_terms WHERE entry_id = ? AND "+notOtherKind+" ORDER BY term_id", entryID)
 	if err != nil {
 		return nil, tursodb.MapError(err)
 	}

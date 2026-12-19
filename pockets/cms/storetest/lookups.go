@@ -26,7 +26,7 @@ const exactText = `{"type":"doc","content":[{"type":"paragraph","content":[{"typ
 // harmless, and no ids is an empty (non-nil) map.
 func testEntriesGetMany(t *testing.T, repos cms.Repositories) {
 	ctx := context.Background()
-	term, err := taxonomy.NewTerm(ids, taxonomy.KindTag, "Tagged", "", suiteBase)
+	term, err := taxonomy.NewTerm(ids, taxonomy.KindTag, "Tagged", suiteBase)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func testEntriesGetMany(t *testing.T, repos cms.Repositories) {
 // status filters, in both List and ListByTerm.
 func testEntriesSearchTitle(t *testing.T, repos cms.Repositories) {
 	ctx := context.Background()
-	term, err := taxonomy.NewTerm(ids, taxonomy.KindTag, "Season", "", suiteBase)
+	term, err := taxonomy.NewTerm(ids, taxonomy.KindTag, "Season", suiteBase)
 	if err != nil {
 		t.Fatal(err)
 	}

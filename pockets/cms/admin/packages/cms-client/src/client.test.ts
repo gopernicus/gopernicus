@@ -131,10 +131,10 @@ test("media.upload sends one multipart file part and no JSON content type", asyn
 });
 
 test("checkContract compares the schema's contract with the client's", async () => {
-  const { fetch } = fakeFetch(json(200, { contract: "0.4", types: [], blocks: [], kinds: [] }), json(200, { contract: "0.3", types: [], blocks: [], kinds: [] }));
+  const { fetch } = fakeFetch(json(200, { contract: "0.5", types: [], blocks: [], kinds: [] }), json(200, { contract: "0.4", types: [], blocks: [], kinds: [] }));
   const c = createClient({ fetch });
 
-  assert.deepEqual(await c.checkContract(), { server: "0.4", client: "0.4", fit: "match" });
+  assert.deepEqual(await c.checkContract(), { server: "0.5", client: "0.5", fit: "match" });
   assert.equal((await c.checkContract()).fit, "major");
 });
 
