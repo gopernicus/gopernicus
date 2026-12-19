@@ -248,7 +248,7 @@ export function unsavedValues(
     out.push({ key, label: SPINE_LABELS[key], value: key === "body" ? docText(v) : String(v ?? "") });
   }
   if (differs([...form.term_ids].sort(), [...saved.term_ids].sort())) {
-    out.push({ key: "term_ids", label: "Categories and tags", value: form.term_ids.map(termName).join(", ") });
+    out.push({ key: "term_ids", label: "Tags", value: form.term_ids.map(termName).join(", ") });
   }
   const keys = [...type.fields.map((f) => f.key), ...Object.keys(form.fields).filter((k) => !type.fields.some((f) => f.key === k))];
   for (const key of keys) {

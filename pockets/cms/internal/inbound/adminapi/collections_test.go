@@ -57,7 +57,7 @@ func (f *fakes) CreateTerm(_ context.Context, kind taxonomy.Kind, in taxonomysvc
 	if in.Slug != "" {
 		slug = in.Slug
 	}
-	t := taxonomy.Term{ID: f.id("t"), Kind: kind, Name: in.Name, Slug: slug, ParentID: in.ParentID}
+	t := taxonomy.Term{ID: f.id("t"), Kind: kind, Name: in.Name, Slug: slug}
 	f.terms[t.ID] = t
 	return t, nil
 }
@@ -91,7 +91,7 @@ func (f *fakes) EditTerm(_ context.Context, id string, in taxonomysvc.TermInput)
 	if !ok {
 		return taxonomy.Term{}, sdk.ErrNotFound
 	}
-	t.Name, t.ParentID = in.Name, in.ParentID
+	t.Name = in.Name
 	if in.Slug != "" {
 		t.Slug = in.Slug
 	}
@@ -331,16 +331,17 @@ func TestSingletons(t *testing.T) {
 
 func TestTerms(t *testing.T) {
 	h := newAPI(t)
+	var page itemsJSON[termJSON]
+	if code := call(t, h, "GET", Prefix+"/terms", "", &page); code != http.StatusOK || page.Items == nil || len(page.Items) != 0 {
+		t.Fatalf("empty list = %d %+v (want [] not null)", code, page)
+	}
+	// Every term is a tag: a kind in the body is not read.
 	var term termJSON
-	if code := call(t, h, "POST", Prefix+"/terms", `{"kind":"category","name":"News"}`, &term); code != http.StatusCreated || term.Kind != "category" {
+	if code := call(t, h, "POST", Prefix+"/terms", `{"kind":"category","name":"News"}`, &term); code != http.StatusCreated || term.Kind != "tag" {
 		t.Fatalf("create = %d %+v", code, term)
 	}
-	var page itemsJSON[termJSON]
-	if code := call(t, h, "GET", Prefix+"/terms?kind=category", "", &page); code != http.StatusOK || len(page.Items) != 1 {
+	if code := call(t, h, "GET", Prefix+"/terms", "", &page); code != http.StatusOK || len(page.Items) != 1 {
 		t.Fatalf("list = %d %+v", code, page)
-	}
-	if code := call(t, h, "GET", Prefix+"/terms?kind=tag", "", &page); code != http.StatusOK || page.Items == nil || len(page.Items) != 0 {
-		t.Fatalf("empty list = %d %+v (want [] not null)", code, page)
 	}
 	if code := call(t, h, "PUT", Prefix+"/terms/"+term.ID, `{"name":"Updates"}`, &term); code != http.StatusOK || term.Name != "Updates" || term.Slug != "news" {
 		t.Fatalf("update = %d %+v (a rename keeps the slug)", code, term)
@@ -349,16 +350,8 @@ func TestTerms(t *testing.T) {
 		t.Fatalf("update with slug = %d %+v", code, term)
 	}
 	var e struct{ Message string }
-	if code := call(t, h, "POST", Prefix+"/terms", `{"kind":"category","name":""}`, &e); code != http.StatusBadRequest || e.Message != "term name is required" {
+	if code := call(t, h, "POST", Prefix+"/terms", `{"name":""}`, &e); code != http.StatusBadRequest || e.Message != "term name is required" {
 		t.Errorf("blank name = %d %q", code, e.Message)
-	}
-	for _, path := range []string{"/terms", "/terms?kind=label"} {
-		if code := call(t, h, "GET", Prefix+path, "", nil); code != http.StatusBadRequest {
-			t.Errorf("GET %s = %d, want 400", path, code)
-		}
-	}
-	if code := call(t, h, "POST", Prefix+"/terms", `{"kind":"label","name":"x"}`, nil); code != http.StatusBadRequest {
-		t.Errorf("bad kind = %d, want 400", code)
 	}
 	if code := call(t, h, "DELETE", Prefix+"/terms/"+term.ID, "", nil); code != http.StatusNoContent {
 		t.Fatalf("delete = %d", code)

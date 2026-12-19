@@ -31,7 +31,6 @@ var publicRouteSet = []string{
 	"GET /{$}",
 	"GET /articles/{slug}",
 	"GET /{slug}",
-	"GET /category/{slug}",
 	"GET /tag/{slug}",
 	"GET /menu/{slug}",
 	"GET /media/{id}/file",
@@ -51,7 +50,7 @@ var representativeRoutes = []string{
 	"GET /pages",              // admin page list
 	"GET /{slug}",             // public page (hierarchical, flat at root)
 	"GET /menu/{slug}",        // public nav
-	"GET /category/{slug}",    // public taxonomy archive
+	"GET /tag/{slug}",         // public tag archive
 	"GET /contact",            // contact form (folded-in messaging)
 	"POST /contact",           // contact submit
 	"GET /inquiries",          // inquiry admin

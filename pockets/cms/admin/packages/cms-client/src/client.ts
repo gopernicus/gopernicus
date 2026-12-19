@@ -145,9 +145,9 @@ export function createClient(options: ClientOptions = {}) {
     },
 
     terms: {
-      list: (kind?: string) => get<Items<Term>>("/terms" + search({ kind })),
+      list: () => get<Items<Term>>("/terms"),
       get: (termId: string) => get<Term>(`/terms/${id(termId)}`),
-      create: (input: TermInput & { kind: string }) => call<Term>("POST", "/terms", input),
+      create: (input: TermInput) => call<Term>("POST", "/terms", input),
       update: (termId: string, input: TermInput) => call<Term>("PUT", `/terms/${id(termId)}`, input),
       remove: (termId: string) => call<void>("DELETE", `/terms/${id(termId)}`),
     },

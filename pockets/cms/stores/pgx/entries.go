@@ -308,18 +308,21 @@ func (s *EntryStore) listPage(ctx context.Context, where string, args pgx.NamedA
 	return domainPage, nil
 }
 
-// SetTerms replaces the entry's taxonomy associations in a single transaction —
-// a DELETE of the prior rows and one UNNEST insert of the new set.
+// SetTerms replaces the entry's tag associations in a single transaction — a
+// DELETE of the prior rows and one UNNEST insert of the new set. Links to a
+// term of another kind (the retired category) are kept, so the insert skips
+// one it already holds.
 func (s *EntryStore) SetTerms(ctx context.Context, entryID string, termIDs []string) error {
 	return s.db.InTx(ctx, func(tx *pgxdb.Tx) error {
-		if _, err := tx.Exec(ctx, "DELETE FROM "+s.table(entryTermsTable)+" WHERE entry_id = @entry_id", pgx.NamedArgs{"entry_id": entryID}); err != nil {
+		if _, err := tx.Exec(ctx, "DELETE FROM "+s.table(entryTermsTable)+" WHERE entry_id = @entry_id AND "+s.notOtherKind(), pgx.NamedArgs{"entry_id": entryID}); err != nil {
 			return err
 		}
 		if len(termIDs) == 0 {
 			return nil
 		}
 		q := `INSERT INTO ` + s.table(entryTermsTable) + ` (entry_id, term_id)
-			SELECT @entry_id, term_id FROM UNNEST(@term_ids::text[]) AS a(term_id)`
+			SELECT @entry_id, term_id FROM UNNEST(@term_ids::text[]) AS a(term_id)
+			ON CONFLICT DO NOTHING`
 		_, err := tx.Exec(ctx, q, pgx.NamedArgs{"entry_id": entryID, "term_ids": termIDs})
 		return err
 	})
@@ -356,9 +359,10 @@ func (s *EntryStore) loadFields(ctx context.Context, entryID string) (content.Fi
 	return fields, nil
 }
 
-// loadTermIDs returns the taxonomy term IDs associated with entryID.
+// loadTermIDs returns the tag IDs associated with entryID; links to a term of
+// another kind are not read.
 func (s *EntryStore) loadTermIDs(ctx context.Context, entryID string) ([]string, error) {
-	q := `SELECT term_id FROM ` + s.table(entryTermsTable) + ` WHERE entry_id = @entry_id ORDER BY term_id`
+	q := `SELECT term_id FROM ` + s.table(entryTermsTable) + ` WHERE entry_id = @entry_id AND ` + s.notOtherKind() + ` ORDER BY term_id`
 	rows, err := s.db.Query(ctx, q, pgx.NamedArgs{"entry_id": entryID})
 	if err != nil {
 		return nil, pgxdb.MapError(err)
@@ -368,6 +372,13 @@ func (s *EntryStore) loadTermIDs(ctx context.Context, entryID string) ([]string,
 		return nil, pgxdb.MapError(err)
 	}
 	return ids, nil
+}
+
+// notOtherKind is the entry_terms predicate that leaves out links to a term
+// of a kind other than tag (the retired category). A link to no term row
+// passes, as before.
+func (s *EntryStore) notOtherKind() string {
+	return "term_id NOT IN (SELECT id FROM " + s.table(termsTable) + " WHERE kind <> 'tag')"
 }
 
 // writeFields inserts the entry's custom fields as one UNNEST statement. Callers

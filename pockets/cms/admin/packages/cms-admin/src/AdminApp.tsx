@@ -13,6 +13,7 @@ import { EntryList } from "./screens/EntryList.tsx";
 import { Home } from "./screens/Home.tsx";
 import { NewEntry } from "./screens/NewEntry.tsx";
 import { NotFound } from "./screens/NotFound.tsx";
+import { Tags } from "./screens/Tags.tsx";
 
 /** The host's brand on the admin. */
 export interface Branding {
@@ -156,10 +157,11 @@ function Screens() {
       return editableType(schema, route.type) ? <NewEntry key={path} type={route.type} /> : <NotFound key={path} />;
     case "edit":
       return editableType(schema, route.type) ? <EntryEditor key={path} type={route.type} id={route.id} /> : <NotFound key={path} />;
+    case "tags":
+      return <Tags key={path} />;
     // Reserved for screens still to come: Not found until each is built.
     case "settings":
     case "media":
-    case "tags":
     case "menus":
     case "menu":
     case "inquiries":
@@ -200,20 +202,29 @@ function Shell({ branding, name, schema, children }: {
         </a>
       </header>
       <div className="gp-admin__body">
-        {types.length > 0 && (
-          // One landmark, a labelled list per group. Settings (singleton
-          // types), then Media, Tags, Menus and Inquiries, join as their
-          // screens are built; a screen not built yet has no item.
+        {schema && (
+          // One landmark, a labelled list per group, then the fixed screens.
+          // Settings (singleton types), Media, Menus and Inquiries join as
+          // their screens are built; a screen not built yet has no item.
           <nav className="gp-admin__nav" aria-label="Admin">
-            <h2 id={contentNav} className="gp-admin__nav-group">Content</h2>
-            <ul aria-labelledby={contentNav}>
-              {types.map((t) => (
-                <li key={t.slug}>
-                  <a href={href(routePath({ name: "list", type: t.slug }))} aria-current={t.slug === activeType ? "page" : undefined}>
-                    {t.plural || t.slug}
-                  </a>
-                </li>
-              ))}
+            {types.length > 0 && (
+              <>
+                <h2 id={contentNav} className="gp-admin__nav-group">Content</h2>
+                <ul aria-labelledby={contentNav}>
+                  {types.map((t) => (
+                    <li key={t.slug}>
+                      <a href={href(routePath({ name: "list", type: t.slug }))} aria-current={t.slug === activeType ? "page" : undefined}>
+                        {t.plural || t.slug}
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+            <ul className="gp-admin__nav-fixed">
+              <li>
+                <a href={href(routePath({ name: "tags" }))} aria-current={current.name === "tags" ? "page" : undefined}>Tags</a>
+              </li>
             </ul>
           </nav>
         )}

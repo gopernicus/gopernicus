@@ -69,6 +69,9 @@
     /* Forced colors drop the background and shadow: mark the current item with a border. */
     .gp-admin__nav a[aria-current="page"] { border-inline-start: 3px solid CanvasText; padding-inline-start: calc(0.75rem - 3px); }
   }
+  .gp-admin__nav .gp-admin__nav-fixed:not(:first-child) {
+    margin-block-start: 0.75rem; padding-block-start: 0.75rem; border-block-start: 1px solid var(--gp-border);
+  }
   .gp-admin__main { padding: 1.25rem; min-inline-size: 0; }
 
   .gp-admin__title { font-size: 1.5rem; line-height: 1.25; margin: 0; overflow-wrap: anywhere; }
@@ -133,7 +136,26 @@
   .gp-panel .gp-select { inline-size: 100%; }
   .gp-panel > .gp-button--danger { margin-block-start: 0.25rem; }
   .gp-terms { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.25rem; }
-  .gp-terms .gp-terms { padding-inline-start: 1.5rem; margin-block-start: 0.25rem; }
+  .gp-terms__add { margin-block: 0.75rem 0; }
+  .gp-terms__add-row, .gp-tags__add-row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+  .gp-terms__add-row .gp-input { flex: 1 1 8rem; min-inline-size: 0; }
+
+  /* Tags screen. */
+  .gp-tags__add { max-inline-size: 40rem; margin-block-end: 1rem; }
+  .gp-tags__add-row .gp-input { flex: 1 1 14rem; }
+  .gp-tags { list-style: none; margin: 0; padding: 0; max-inline-size: 48rem; border-block-start: 1px solid var(--gp-border); }
+  .gp-tags__row {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem;
+    padding: 0.5rem 0.25rem; border-block-end: 1px solid var(--gp-border);
+  }
+  .gp-tags__name { font-weight: 500; overflow-wrap: anywhere; }
+  .gp-tags__slug { color: var(--gp-muted); font-size: 0.875em; overflow-wrap: anywhere; }
+  .gp-tags__actions { display: flex; gap: 0.5rem; margin-inline-start: auto; }
+  .gp-tags__error { flex-basis: 100%; margin: 0; }
+  .gp-tags__edit { flex: 1 1 100%; max-inline-size: 32rem; }
+  .gp-tags__edit .gp-field:first-of-type { margin-block-start: 0.25rem; }
+  .gp-tags__edit .gp-input { inline-size: 100%; box-sizing: border-box; }
+  .gp-tags [aria-invalid="true"].gp-input { border-color: var(--gp-danger); }
 
   .gp-button[aria-busy="true"] { cursor: progress; opacity: 0.75; }
   .gp-button[aria-disabled="true"] { cursor: not-allowed; opacity: 0.55; }

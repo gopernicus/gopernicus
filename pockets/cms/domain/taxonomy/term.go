@@ -1,5 +1,5 @@
-// Package taxonomy is the bounded context for classifying content: categories
-// (hierarchical) and tags (flat). Other domains reference terms by ID only.
+// Package taxonomy is the bounded context for classifying content with flat
+// tags. Other domains reference terms by ID only.
 package taxonomy
 
 import (
@@ -10,39 +10,34 @@ import (
 	"github.com/gopernicus/gopernicus/sdk"
 )
 
-// Kind distinguishes hierarchical categories from flat tags.
+// Kind names a term's taxonomy. Tag is the only kind; rows of the retired
+// category kind stay in a store untouched and are never read back.
 type Kind string
 
 const (
-	KindCategory Kind = "category"
-	KindTag      Kind = "tag"
+	KindTag Kind = "tag"
 )
 
 // Valid reports whether k is a known kind.
-func (k Kind) Valid() bool { return k == KindCategory || k == KindTag }
+func (k Kind) Valid() bool { return k == KindTag }
 
-// Term is a classification term — a category or a tag. Categories may nest via
-// ParentID; tags are always flat.
+// Term is a classification term: a flat tag.
 type Term struct {
 	ID        string
 	Kind      Kind
 	Slug      string
 	Name      string
-	ParentID  string // categories only; empty otherwise
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
 
 // NewTerm validates inputs, generates a slug, mints its ID from ids (empty under
 // sdk.DatabaseID — the store then assigns the key), and returns a new Term.
-// ParentID is ignored for tags. Validation failures wrap sdk.ErrInvalidInput.
-func NewTerm(ids sdk.IDGenerator, kind Kind, name, parentID string, now time.Time) (Term, error) {
+// Validation failures wrap sdk.ErrInvalidInput.
+func NewTerm(ids sdk.IDGenerator, kind Kind, name string, now time.Time) (Term, error) {
 	name = strings.TrimSpace(name)
 	if err := validate(kind, name); err != nil {
 		return Term{}, err
-	}
-	if kind != KindCategory {
-		parentID = ""
 	}
 
 	now = now.UTC()
@@ -51,30 +46,20 @@ func NewTerm(ids sdk.IDGenerator, kind Kind, name, parentID string, now time.Tim
 		Kind:      kind,
 		Slug:      sdk.Slugify(name),
 		Name:      name,
-		ParentID:  strings.TrimSpace(parentID),
 		CreatedAt: now,
 		UpdatedAt: now,
 	}, nil
 }
 
 // ApplyEdit updates the mutable fields in place and bumps UpdatedAt. The slug
-// is kept: a rename never moves a term's public URL (SetSlug does that). A term
-// may not be its own parent; tags stay flat.
-func (t *Term) ApplyEdit(name, parentID string, now time.Time) error {
+// is kept: a rename never moves a term's public URL (SetSlug does that).
+func (t *Term) ApplyEdit(name string, now time.Time) error {
 	name = strings.TrimSpace(name)
 	if err := validate(t.Kind, name); err != nil {
 		return err
 	}
-	if t.Kind != KindCategory {
-		parentID = ""
-	}
-	parentID = strings.TrimSpace(parentID)
-	if parentID == t.ID {
-		parentID = ""
-	}
 
 	t.Name = name
-	t.ParentID = parentID
 	t.UpdatedAt = now.UTC()
 	return nil
 }

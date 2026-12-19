@@ -46,7 +46,7 @@ const defaultAdminPath = "admin"
 var (
 	// pocketRouteSlugs are the first segments of the pocket's fixed public
 	// routes, plus "api" for the host convention.
-	pocketRouteSlugs = []string{"media", "tag", "menu", "api", "contact", "category"}
+	pocketRouteSlugs = []string{"media", "tag", "menu", "api", "contact"}
 	// gothRouteSlugs are the goth admin pages' fixed segments, which share
 	// the router with the public site: their first segments, and "new", which
 	// GET /{adminBase}/new would shadow under a public base equal to an admin

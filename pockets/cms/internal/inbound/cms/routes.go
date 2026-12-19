@@ -155,8 +155,7 @@ func Mount(r pockets.RouteRegistrar, d Deps, views Views, cache cacher.Storer, p
 	handleAdmin("POST", "/terms/{id}", th.Update)
 	handleAdmin("POST", "/terms/{id}/delete", th.Delete)
 
-	// Public taxonomy archives.
-	r.Handle("GET", "/category/{slug}", pub.Category, pubMW...)
+	// Public tag archive.
 	r.Handle("GET", "/tag/{slug}", pub.Tag, pubMW...)
 
 	// Menus (admin) + a public nav fragment by slug (views only; a theme reads

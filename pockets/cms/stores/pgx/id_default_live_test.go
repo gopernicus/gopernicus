@@ -29,7 +29,7 @@ func TestRecordIDBackstop_Live(t *testing.T) {
 		sql  string
 		args []any
 	}{
-		"terms":      {`(kind, slug, name, created_at, updated_at) VALUES ('category', 'raw', 'Raw', $1, $1)`, []any{now}},
+		"terms":      {`(kind, slug, name, created_at, updated_at) VALUES ('tag', 'raw', 'Raw', $1, $1)`, []any{now}},
 		"menus":      {`(name, slug, created_at, updated_at) VALUES ('Raw', 'raw', $1, $1)`, []any{now}},
 		"menu_items": {`(menu_id, label, created_at, updated_at) VALUES ('m-raw', 'Raw', $1, $1)`, []any{now}},
 		"assets":     {`(filename, content_type, storage_key, created_at) VALUES ('raw.png', 'image/png', 'raw-key', $1)`, []any{now}},

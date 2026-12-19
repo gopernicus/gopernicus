@@ -159,20 +159,19 @@ export interface Items<T> {
   items: T[];
 }
 
+/** A tag: the only term kind. */
 export interface Term {
   id: string;
+  /** Always "tag". */
   kind: string;
   slug: string;
   name: string;
-  parent_id: string;
   created_at: string;
   updated_at: string;
 }
 
 export interface TermInput {
-  kind?: string;
   name: string;
-  parent_id?: string;
   /** Omitted or empty derives it from the name on create and keeps the current slug on update. */
   slug?: string;
 }

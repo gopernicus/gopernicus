@@ -122,7 +122,7 @@ func (r entryRepo) Get(_ context.Context, id string) (content.Entry, error) {
 	if !ok {
 		return content.Entry{}, sdk.ErrNotFound
 	}
-	e.TermIDs = append([]string(nil), r.entryTerms[id]...)
+	e.TermIDs = r.tagIDs(id)
 	return e, nil
 }
 
@@ -144,7 +144,7 @@ func (r entryRepo) GetBySlug(_ context.Context, slug string) (content.Entry, err
 	defer r.mu.RUnlock()
 	for _, e := range r.entries {
 		if e.Slug == slug {
-			e.TermIDs = append([]string(nil), r.entryTerms[e.ID]...)
+			e.TermIDs = r.tagIDs(e.ID)
 			return e, nil
 		}
 	}
@@ -186,11 +186,37 @@ func (r entryRepo) ListByTerm(_ context.Context, termID string, q content.EntryQ
 	return entryPageOf(matched, q.Request)
 }
 
+// SetTerms replaces the entry's tag links; links to a term of another kind
+// (the retired category) stay.
 func (r entryRepo) SetTerms(_ context.Context, entryID string, termIDs []string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.entryTerms[entryID] = append([]string(nil), termIDs...)
+	var kept []string
+	for _, tid := range r.entryTerms[entryID] {
+		if t, ok := r.terms[tid]; ok && t.Kind != taxonomy.KindTag {
+			kept = append(kept, tid)
+		}
+	}
+	for _, tid := range termIDs {
+		if !slices.Contains(kept, tid) {
+			kept = append(kept, tid)
+		}
+	}
+	r.entryTerms[entryID] = kept
 	return nil
+}
+
+// tagIDs is the entry's links minus those to a term of another kind. Callers
+// hold the lock.
+func (d *data) tagIDs(entryID string) []string {
+	var out []string
+	for _, tid := range d.entryTerms[entryID] {
+		if t, ok := d.terms[tid]; ok && t.Kind != taxonomy.KindTag {
+			continue
+		}
+		out = append(out, tid)
+	}
+	return out
 }
 
 // --- taxonomy.TermRepository ---
@@ -201,7 +227,7 @@ func (r termRepo) Get(_ context.Context, id string) (taxonomy.Term, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	t, ok := r.terms[id]
-	if !ok {
+	if !ok || t.Kind != taxonomy.KindTag {
 		return taxonomy.Term{}, sdk.ErrNotFound
 	}
 	return t, nil
@@ -223,7 +249,7 @@ func (r termRepo) ListByKind(_ context.Context, kind taxonomy.Kind) ([]taxonomy.
 	defer r.mu.RUnlock()
 	var out []taxonomy.Term
 	for _, t := range r.terms {
-		if t.Kind == kind {
+		if t.Kind == kind && kind == taxonomy.KindTag {
 			out = append(out, t)
 		}
 	}

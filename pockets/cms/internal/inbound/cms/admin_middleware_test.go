@@ -96,13 +96,12 @@ var adminRoutes = []struct{ method, path string }{
 	{"GET", "/inquiries"},
 }
 
-// publicRoutes must NOT pass through AdminMiddleware: site pages, taxonomy
-// archives, public nav render, public asset serving, and the contact form.
+// publicRoutes must NOT pass through AdminMiddleware: site pages, the tag
+// archive, public nav render, public asset serving, and the contact form.
 var publicRoutes = []struct{ method, path string }{
 	{"GET", "/"},
 	{"GET", "/articles/hello"}, // article public single
 	{"GET", "/some-page"},      // page public single (flat root)
-	{"GET", "/category/news"},
 	{"GET", "/tag/go"},
 	{"GET", "/menu/main"},     // public nav
 	{"GET", "/media/a1/file"}, // public asset serving

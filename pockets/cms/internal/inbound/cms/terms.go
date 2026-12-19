@@ -32,19 +32,14 @@ func NewTermHandlers(svc taxonomyService, views Views) *TermHandlers {
 	return &TermHandlers{svc: svc, views: views}
 }
 
-// List renders categories and tags.
+// List renders the tags. Categories are retired, so none are passed.
 func (h *TermHandlers) List(w http.ResponseWriter, r *http.Request) {
-	cats, err := h.svc.ListTerms(r.Context(), taxonomy.KindCategory)
-	if err != nil {
-		h.renderError(w, r, err)
-		return
-	}
 	tags, err := h.svc.ListTerms(r.Context(), taxonomy.KindTag)
 	if err != nil {
 		h.renderError(w, r, err)
 		return
 	}
-	web.Render(r.Context(), w, http.StatusOK, h.views.TermsList(cats, tags))
+	web.Render(r.Context(), w, http.StatusOK, h.views.TermsList(nil, tags))
 }
 
 // New renders an empty term form. The kind is taken from ?kind= (default tag).
@@ -68,11 +63,10 @@ func (h *TermHandlers) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	kind := taxonomy.Kind(r.PostForm.Get("kind"))
 	name := r.PostForm.Get("name")
-	parentID := r.PostForm.Get("parent_id")
 
-	if _, err := h.svc.CreateTerm(r.Context(), kind, taxonomysvc.TermInput{Name: name, ParentID: parentID}); err != nil {
+	if _, err := h.svc.CreateTerm(r.Context(), kind, taxonomysvc.TermInput{Name: name}); err != nil {
 		h.renderTermFormError(w, r, err, TermFormModel{
-			Heading: "New " + string(kind), Action: "/terms", Kind: string(kind), Name: name, ParentID: parentID,
+			Heading: "New " + string(kind), Action: "/terms", Kind: string(kind), Name: name,
 		})
 		return
 	}
@@ -87,11 +81,10 @@ func (h *TermHandlers) Edit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	web.Render(r.Context(), w, http.StatusOK, h.views.TermForm(TermFormModel{
-		Heading:  "Edit " + string(t.Kind),
-		Action:   "/terms/" + t.ID,
-		Kind:     string(t.Kind),
-		Name:     t.Name,
-		ParentID: t.ParentID,
+		Heading: "Edit " + string(t.Kind),
+		Action:  "/terms/" + t.ID,
+		Kind:    string(t.Kind),
+		Name:    t.Name,
 	}))
 }
 
@@ -103,15 +96,14 @@ func (h *TermHandlers) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PostForm.Get("name")
-	parentID := r.PostForm.Get("parent_id")
 
-	if _, err := h.svc.EditTerm(r.Context(), id, taxonomysvc.TermInput{Name: name, ParentID: parentID}); err != nil {
+	if _, err := h.svc.EditTerm(r.Context(), id, taxonomysvc.TermInput{Name: name}); err != nil {
 		if errors.Is(err, sdk.ErrNotFound) {
 			h.renderError(w, r, err)
 			return
 		}
 		h.renderTermFormError(w, r, err, TermFormModel{
-			Heading: "Edit term", Action: "/terms/" + id, Name: name, ParentID: parentID,
+			Heading: "Edit term", Action: "/terms/" + id, Name: name,
 		})
 		return
 	}

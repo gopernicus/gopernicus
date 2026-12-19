@@ -48,9 +48,9 @@ function countDraftPuts(page: Page, entryId: string): { readonly n: number } {
 test("list, create, edit every kind, save, publish, field error, delete", async ({ page }, info) => {
   const run = unique(info);
   const related = await apiPost<{ id: string }>(page, "/entries", { type: "page", title: `Related ${run}`, status: "published" });
-  const topics = await apiPost<{ id: string }>(page, "/terms", { kind: "category", name: `Topics ${run}` });
-  const news = await apiPost<{ id: string }>(page, "/terms", { kind: "category", name: `News ${run}`, parent_id: topics.id });
-  const tag = await apiPost<{ id: string }>(page, "/terms", { kind: "tag", name: `Tagged ${run}` });
+  await apiPost<{ id: string }>(page, "/terms", { name: `Topics ${run}` });
+  const news = await apiPost<{ id: string }>(page, "/terms", { name: `News ${run}` });
+  const tag = await apiPost<{ id: string }>(page, "/terms", { name: `Tagged ${run}` });
 
   // Home → list.
   await open(page, "/");
@@ -81,8 +81,8 @@ test("list, create, edit every kind, save, publish, field error, delete", async 
   await page.keyboard.type("The body text.");
   await page.locator("#gp-entry-excerpt").fill("A short summary.");
   await page.getByLabel("Template").selectOption("wide");
-  // Terms: a nested category and a tag.
-  await page.getByRole("group", { name: "Categories" }).getByLabel(`News ${run}`).check();
+  // Tags: two of three.
+  await page.getByRole("group", { name: "Tags" }).getByLabel(`News ${run}`).check();
   await page.getByRole("group", { name: "Tags" }).getByLabel(`Tagged ${run}`).check();
 
   // text, number, bool, date, select
@@ -153,8 +153,8 @@ test("list, create, edit every kind, save, publish, field error, delete", async 
   await expect(faq.getByRole("group", { name: "FAQ 1", exact: true }).getByLabel("Question")).toHaveValue("First?");
   await expect(layout.getByLabel("Heading")).toHaveValue("Section heading");
   await expect(layout.getByRole("group", { name: "Content" }).getByLabel("Title")).toHaveValue("Nested callout");
-  await expect(page.getByRole("group", { name: "Categories" }).getByLabel(`News ${run}`)).toBeChecked();
-  await expect(page.getByRole("group", { name: "Categories" }).getByLabel(`Topics ${run}`)).not.toBeChecked();
+  await expect(page.getByRole("group", { name: "Tags" }).getByLabel(`News ${run}`)).toBeChecked();
+  await expect(page.getByRole("group", { name: "Tags" }).getByLabel(`Topics ${run}`)).not.toBeChecked();
   await expect(page.getByRole("group", { name: "Tags" }).getByLabel(`Tagged ${run}`)).toBeChecked();
   // Never published: the draft is the whole entry, so there is no "not live" note.
   await expect(page.getByText("Draft changes are saved but not live.")).toHaveCount(0);
