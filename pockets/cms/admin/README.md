@@ -53,11 +53,17 @@ createAdmin({ basePath: "/admin", loginUrl: "/login" }).mount(document.getElemen
 ```
 
 - `apiBase` defaults to `basePath + "/api"`.
-- `previewBase` (the entry preview, `{previewBase}/{id}`) defaults to
-  `apiBase` with its trailing `/api` replaced by `/preview`. Set it whenever
-  `apiBase` is not `{adminPath}/api`, the cms's own layout: an API behind a
-  proxy or on another path otherwise previews at a path the cms does not
-  serve.
+- `previewBase` (the entry preview, `{previewBase}/{id}`) defaults to the
+  schema's `capabilities.preview_path`, where the cms mounted the preview
+  (from a server before contract 0.6, `apiBase` with its trailing `/api`
+  replaced by `/preview`). Set it when the browser reaches the cms under
+  another path than the one it mounted at: a proxy, or a host that mounts the
+  pocket under a `pockets.PrefixRegistrar` prefix.
+- Entry and list-row `url`s (contract 0.6), which "View on site" links to,
+  are the live public paths relative to the cms mount. A host that mounts the
+  pocket under a `pockets.PrefixRegistrar` prefix gets paths without that
+  prefix (the documented `PrefixRegistrar` limitation), so the link misses
+  the page there.
 - A 401 when the admin starts sends the editor to `loginUrl` with
   `?return_to=<path>`. With `loginUrl` unset, the admin shows a "You're signed
   out" screen asking the editor to sign in again and reload.
@@ -86,9 +92,9 @@ found, with no redirect.
 | Path | Screen |
 |---|---|
 | `/` | Home: every content type, with its list and a new entry |
-| `/content/{type}` | The type's entries: search (`q`), status and order, kept in the URL query so Back restores them; "Load more" |
+| `/content/{type}` | The type's entries: search (`q`), status and the orders the schema offers (the first is the server's default), kept in the URL query so Back restores them; "Load more"; "View on site" on a published row with a public URL |
 | `/content/{type}/new` | Create an entry from a title |
-| `/content/{type}/{id}` | The entry editor: autosave, Publish, preview, delete; tags ticked in the sidebar, and "Add tag" makes one in place |
+| `/content/{type}/{id}` | The entry editor: autosave (the delay before a save shows quietly, unannounced), Publish, a full-size preview dialog (after any pending autosave lands; Reload, Close or Escape), "View on site" for a published entry (with pending changes it notes the link shows the live page), delete; tags ticked in the sidebar, and "Add tag" makes one in place |
 | `/settings/{type}` | A singleton type's settings (reserved; not built) |
 | `/media` | Media library (reserved; not built) |
 | `/tags` | Tags: add, rename, edit the slug (it moves the tag's public URL, `/tag/{slug}`), delete |
@@ -108,7 +114,9 @@ type with a field of every core kind) and `CMS_ADMIN_DIST` pointing at the
 bundle `e2e/build.mjs` writes for the base path `/studio`. It covers list,
 create, every field kind, save, reload, publish, the public page, a
 server-side field error, delete, tags (add, rename, slug, delete, and "Add tag"
-in the editor), a keyboard-only pass, axe on every screen and the CSP:
+in the editor), the preview dialog (full viewport at 390 px too, Escape and
+Close returning focus), "View on site", a silent status region while typing,
+a keyboard-only pass, axe on every screen and the CSP:
 
 ```sh
 cd packages/cms-admin

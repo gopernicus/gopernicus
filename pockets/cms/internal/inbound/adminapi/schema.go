@@ -14,6 +14,14 @@ var coreKinds = []content.FieldKind{
 	content.KindSelect, content.KindList, content.KindBlocks,
 }
 
+// entryOrders are the entry-list orderings every type offers, the server's
+// default (content.DefaultOrder) first. Each value is a GET entries order
+// parameter over content.OrderFields.
+var entryOrders = []orderJSON{
+	{Value: "created_at:desc", Label: "Newest first"},
+	{Value: "created_at:asc", Label: "Oldest first"},
+}
+
 // schemaJSON is the GET schema response: everything an admin needs to build
 // its editors.
 type schemaJSON struct {
@@ -26,10 +34,13 @@ type schemaJSON struct {
 
 // capabilitiesJSON reports the optional server features this host wired:
 // WorkingCopy (drafts, autosave, revisions) and Preview (the theme-rendered
-// preview route).
+// preview route). PreviewPath, set only with Preview, is the path an entry
+// ID is appended to ({PreviewPath}/{id}); like every path here it is
+// relative to the cms mount (a pockets.PrefixRegistrar prefix is not in it).
 type capabilitiesJSON struct {
-	WorkingCopy bool `json:"working_copy"`
-	Preview     bool `json:"preview"`
+	WorkingCopy bool   `json:"working_copy"`
+	Preview     bool   `json:"preview"`
+	PreviewPath string `json:"preview_path,omitempty"`
 }
 
 // typeJSON is one content type.
@@ -42,6 +53,15 @@ type typeJSON struct {
 	Singleton    bool        `json:"singleton"`
 	Templates    []string    `json:"templates"`
 	Fields       []fieldJSON `json:"fields"`
+	// Orders are the entry-list orderings, the server's default first.
+	Orders []orderJSON `json:"orders"`
+}
+
+// orderJSON is one entry-list ordering: Value is the GET entries order
+// parameter, Label its display name.
+type orderJSON struct {
+	Value string `json:"value"`
+	Label string `json:"label"`
 }
 
 // blockJSON is one registered block definition.
@@ -75,7 +95,7 @@ type kindJSON struct {
 func (h *handlers) schema(w http.ResponseWriter, _ *http.Request) {
 	out := schemaJSON{
 		Contract:     ContractVersion,
-		Capabilities: capabilitiesJSON{WorkingCopy: h.entries.HasWorkingCopy(), Preview: h.preview},
+		Capabilities: capabilitiesJSON{WorkingCopy: h.entries.HasWorkingCopy(), Preview: h.previewPath != "", PreviewPath: h.previewPath},
 		Types:        []typeJSON{},
 		Blocks:       []blockJSON{},
 	}
@@ -89,6 +109,7 @@ func (h *handlers) schema(w http.ResponseWriter, _ *http.Request) {
 			Singleton:    t.Singleton,
 			Templates:    nonNil(t.Templates),
 			Fields:       fieldsJSON(t.Fields),
+			Orders:       entryOrders,
 		})
 	}
 	for _, b := range h.registry.Blocks() {

@@ -124,6 +124,8 @@
   }
   .gp-editor__status { margin: 0 0 0.5rem; }
   .gp-editor__state { min-block-size: 1.5em; margin: 0.5rem 0; color: var(--gp-muted); font-size: 0.875em; }
+  .gp-editor__state--quiet { font-style: italic; }
+  .gp-editor__live { margin: 0 0 0.5rem; }
   .gp-editor .gp-field__error::before { content: "⚠ "; }
   .gp-editor textarea.gp-input { resize: vertical; }
   .gp-editor [aria-invalid="true"]:is(.gp-input, .gp-select, .gp-richtext__surface, .gp-button) { border-color: var(--gp-danger); outline-color: var(--gp-danger); }
@@ -161,23 +163,23 @@
   .gp-button[aria-disabled="true"] { cursor: not-allowed; opacity: 0.55; }
 
   /*
-   * The editor and its preview: side by side when the workspace (the main
-   * region, not the whole admin with its nav) fits the editor at its two-column
-   * width (52.5rem) beside a 24rem preview, stacked otherwise.
+   * The full-size preview: a modal dialog over the whole viewport, its title
+   * and actions on one row (wrapping when narrow) above the framed page. The
+   * kit's .gp-dialog rules keep scroll gestures inside it.
    */
-  .gp-workspace { container: gp-workspace / inline-size; }
-  .gp-workspace__grid { display: grid; gap: 1.5rem; grid-template-columns: minmax(0, 1fr); align-items: start; }
-  @container gp-workspace (inline-size > 78rem) {
-    .gp-workspace--preview .gp-workspace__grid { grid-template-columns: minmax(52.5rem, 3fr) minmax(24rem, 2fr); }
-    .gp-preview { position: sticky; inset-block-start: 1rem; }
+  .gp-dialog.gp-preview {
+    box-sizing: border-box; inline-size: 100%; block-size: 100%; max-inline-size: none; max-block-size: none;
+    margin: 0; border: 0; border-radius: 0; padding: 0.75rem 1rem;
   }
-  .gp-preview { border: 1px solid var(--gp-border); border-radius: var(--gp-radius); padding: 0.75rem 1rem; min-inline-size: 0; }
-  .gp-preview__header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; margin-block-end: 0.25rem; }
-  .gp-preview__header > .gp-panel__title { margin: 0; }
-  .gp-preview__title:focus-visible { outline: 2px solid var(--gp-accent); outline-offset: 2px; }
-  .gp-preview > .gp-help, .gp-preview > .gp-editor__state { margin: 0 0 0.5rem; }
+  .gp-preview[open] {
+    display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
+    gap: 0.5rem 1rem; align-items: center;
+  }
+  .gp-preview > .gp-dialog__title { margin: 0; }
+  .gp-preview__bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.5rem 1rem; }
+  .gp-preview__bar > .gp-help { margin: 0; }
   .gp-preview__frame {
-    display: block; inline-size: 100%; block-size: min(80dvb, 56rem); box-sizing: border-box;
+    grid-column: 1 / -1; align-self: stretch; display: block; inline-size: 100%; block-size: 100%; box-sizing: border-box;
     border: 1px solid var(--gp-border); border-radius: var(--gp-radius); background: white;
   }
 

@@ -176,7 +176,8 @@ func TestRegister_PreviewCapabilityMatchesTheRoute(t *testing.T) {
 		h.ServeHTTP(rec, req)
 		var schema struct {
 			Capabilities struct {
-				Preview bool `json:"preview"`
+				Preview     bool   `json:"preview"`
+				PreviewPath string `json:"preview_path"`
 			} `json:"capabilities"`
 		}
 		if err := json.Unmarshal(rec.Body.Bytes(), &schema); err != nil || rec.Code != http.StatusOK {
@@ -184,6 +185,9 @@ func TestRegister_PreviewCapabilityMatchesTheRoute(t *testing.T) {
 		}
 		if schema.Capabilities.Preview != routed || routed != (tc.theme != nil) {
 			t.Errorf("%s: capabilities.preview = %v, preview routed = %v", tc.name, schema.Capabilities.Preview, routed)
+		}
+		if want := map[bool]string{true: "/admin/preview"}[routed]; schema.Capabilities.PreviewPath != want {
+			t.Errorf("%s: capabilities.preview_path = %q, want %q", tc.name, schema.Capabilities.PreviewPath, want)
 		}
 	}
 }

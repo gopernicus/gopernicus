@@ -31,10 +31,11 @@ export interface AdminOptions {
   /** Where the admin JSON API lives; default basePath + "/api". */
   apiBase?: string;
   /**
-   * Where the entry preview lives ({previewBase}/{id}); default apiBase with
-   * its trailing "/api" replaced by "/preview". Set it whenever apiBase is not
-   * {adminPath}/api (the cms mounts both under the admin path): the default
-   * is only right for that layout.
+   * Where the entry preview lives ({previewBase}/{id}); default the schema's
+   * capabilities.preview_path, the path the cms mounted it at, or, from an
+   * older server, apiBase with its trailing "/api" replaced by "/preview".
+   * Set it when the browser reaches the cms under another path than the cms
+   * mounted (a proxy, or a pockets.PrefixRegistrar prefix).
    */
   previewBase?: string;
   /** Where a 401 sends the editor; return_to carries the path they were on. Unset shows a signed-out screen. */
@@ -74,7 +75,6 @@ function App({ base, apiBase, previewBase, loginUrl, branding, editors, client: 
   // Only a failed start-up signs the app out. A 401 on an action leaves the
   // screen (and its unsaved edits) in place; the screen says so in place.
   const client = useMemo(() => given ?? createClient({ baseUrl: apiBase ?? base + "/api" }), [given, apiBase, base]);
-  const preview = previewBase ?? defaultPreviewBase(apiBase ?? base + "/api");
 
   useEffect(() => {
     let live = true;
@@ -94,8 +94,11 @@ function App({ base, apiBase, previewBase, loginUrl, branding, editors, client: 
   }, [boot.kind, loginUrl]);
 
   const ctx = useMemo<AdminContextValue | null>(() => boot.kind === "ready"
-    ? { client, schema: boot.schema, name, loginUrl, previewBase: preview, notice, setNotice, createdSlug, setCreatedSlug }
-    : null, [boot, client, name, loginUrl, preview, notice, createdSlug]);
+    ? {
+        client, schema: boot.schema, name, loginUrl, notice, setNotice, createdSlug, setCreatedSlug,
+        previewBase: previewBase ?? boot.schema.capabilities.preview_path ?? defaultPreviewBase(apiBase ?? base + "/api"),
+      }
+    : null, [boot, client, name, loginUrl, previewBase, apiBase, base, notice, createdSlug]);
 
   return (
     <Shell branding={branding} name={name} schema={boot.kind === "ready" && boot.notice.kind !== "block" ? boot.schema : null}>

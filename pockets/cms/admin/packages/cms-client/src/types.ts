@@ -30,6 +30,12 @@ export interface Field {
   options?: Option[];
 }
 
+/** One entry-list ordering: value is the entries list's order parameter. */
+export interface Order {
+  value: string;
+  label: string;
+}
+
 export interface ContentType {
   slug: string;
   singular: string;
@@ -39,6 +45,8 @@ export interface ContentType {
   singleton: boolean;
   templates: string[];
   fields: Field[];
+  /** The entry-list orderings, the server's default first. */
+  orders: Order[];
 }
 
 export interface BlockDef {
@@ -60,6 +68,11 @@ export interface Capabilities {
   working_copy: boolean;
   /** The theme-rendered preview route is mounted. */
   preview: boolean;
+  /**
+   * Set with preview: where it is mounted ({preview_path}/{id}), relative to
+   * the cms mount like `url`.
+   */
+  preview_path?: string;
 }
 
 /** GET schema: the registry the admin renders forms from. */
@@ -91,6 +104,13 @@ export interface Entry {
   updated_at: string;
   /** True when a saved working copy differs from the live entry. */
   has_draft: boolean;
+  /**
+   * The entry's public path at its live slug (a pending draft's slug does not
+   * move it); absent when the type has no route. It is relative to the cms
+   * mount: a host that mounts the pocket under a `pockets.PrefixRegistrar`
+   * prefix gets paths without that prefix.
+   */
+  url?: string;
 }
 
 /** One row of an entry list. */
@@ -102,6 +122,8 @@ export interface EntrySummary {
   status: EntryStatus;
   published_at: string | null;
   updated_at: string;
+  /** As on Entry. */
+  url?: string;
 }
 
 /** The body of POST entries, PUT entries/{id}, PUT singletons and PUT drafts. */

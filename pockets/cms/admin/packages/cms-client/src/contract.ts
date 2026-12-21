@@ -1,5 +1,5 @@
 /** The admin API contract this client was written against. */
-export const CLIENT_CONTRACT = "0.5";
+export const CLIENT_CONTRACT = "0.6";
 
 /**
  * How a server's contract relates to the client's:

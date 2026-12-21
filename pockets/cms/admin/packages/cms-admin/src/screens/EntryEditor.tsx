@@ -7,7 +7,8 @@
 // saves. Without the working copy, Save (or Update) writes the entry and
 // Publish saves first. A refused write's field errors land on their editors;
 // an explicit action (Publish, Save) also moves focus to the first, autosave
-// never does.
+// never does. Preview opens a full-viewport dialog of the saved draft, after
+// any pending autosave lands.
 
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { Entry, Field, Term } from "@gopernicus/cms-client";
@@ -25,6 +26,8 @@ import { formatTime, statusLabel } from "./format.ts";
 
 const bodyField: Field = { key: "body", label: "Body", kind: "richtext", required: false };
 const noErrors: RoutedErrors = { spine: {}, fields: {}, form: [] };
+/** The state line while an edit waits out the autosave delay: shown quietly, never announced. */
+const UNSAVED = "Unsaved changes";
 
 type Busy = "" | "save" | "publish" | "unpublish" | "delete" | "discard" | "reload";
 
@@ -92,7 +95,7 @@ export function EntryEditor({ type, id }: { type: string; id: string }) {
   /** Bumped when a reload replaces the form, so editors that hold their own state (rich text) start over. */
   const [formRev, setFormRev] = useState(0);
   const formRef = useRef<HTMLFormElement>(null);
-  const previewRef = useRef<HTMLElement>(null);
+  const previewButton = useRef<HTMLButtonElement>(null);
   /** The slug the server moved this just-created entry to, said by the slug field until it changes. */
   const [movedSlug] = useState(() => (createdSlug?.id === id ? createdSlug.slug : ""));
   useEffect(() => {
@@ -231,17 +234,6 @@ export function EntryEditor({ type, id }: { type: string; id: string }) {
       : el;
     target.focus();
   }, [focusErrors]);
-
-  // Opening the preview where it stacks below the form brings it into view.
-  useEffect(() => {
-    const pane = previewRef.current;
-    const formEl = formRef.current;
-    if (!previewOpen || !pane || !formEl) return;
-    if (pane.getBoundingClientRect().top >= formEl.getBoundingClientRect().bottom - 1) {
-      pane.scrollIntoView({ block: "start" });
-      pane.querySelector<HTMLElement>(".gp-preview__title")?.focus({ preventScroll: true });
-    }
-  }, [previewOpen]);
 
   /**
    * One conditional draft write of the latest form; the scheduler calls it
@@ -558,6 +550,20 @@ export function EntryEditor({ type, id }: { type: string; id: string }) {
     navigate(routePath({ name: "list", type }), { force: true });
   }));
 
+  // A pending autosave lands first, so the dialog shows the latest draft.
+  const onPreview = async () => {
+    if (previewOpen) return;
+    await sched.current?.settle();
+    if (mounted.current) setPreviewOpen(true);
+  };
+  // The dialog hands focus back to what had it, but a click does not focus a
+  // button in Safari, so there it would land on the main region; Preview takes
+  // it back (a no-op where the browser already returned it).
+  const onPreviewClosed = () => {
+    setPreviewOpen(false);
+    previewButton.current?.focus();
+  };
+
   const spine = errors.spine;
   const published = entry.status === "published";
   const pendingDraft = published && workingCopy && entry.has_draft;
@@ -568,118 +574,124 @@ export function EntryEditor({ type, id }: { type: string; id: string }) {
     : workingCopy && phase === "retrying" ? autosaveText("retrying", "")
     : stale ? `Not saved: this ${singular} changed elsewhere.`
     : phase === "failed" && state ? state
-    : dirty ? "Unsaved changes"
+    : dirty ? UNSAVED
     : state || (!workingCopy ? "" : upToDate ? "Live and up to date" : "Changes save automatically as a draft.");
+  // The live page differs from what the editor shows: a saved draft, or edits not yet saved.
+  const pendingChanges = workingCopy ? entry.has_draft || dirty : dirty;
   const heading = loaded.saved.title || `Untitled ${singular}`;
   return (
     <>
       {header(heading, `Edit ${singular}: ${loaded.saved.title}`)}
-      <div className={previewOpen ? "gp-workspace gp-workspace--preview" : "gp-workspace"}>
-        <div className="gp-workspace__grid">
-          <form ref={formRef} className="gp-editor" noValidate aria-label={`Edit ${singular}`}
-            onSubmit={(e) => { e.preventDefault(); void (workingCopy ? sched.current?.flush(true) : onSave()); }}>
-            {stale && !staleOpen && (
-              <div className="gp-editor__stale" role="alert">
-                <p>{staleTitle} This tab's changes aren't being saved.</p>
-                <div className="gp-actions">
-                  <button type="button" className="gp-button gp-button--primary" aria-busy={busy === "reload"} onClick={() => void onLoadLatest()}>Load the latest</button>
-                  {staleValues.length > 0 && <button type="button" className="gp-button" onClick={() => setStaleOpen(true)}>Show this tab's changes</button>}
-                </div>
-              </div>
-            )}
-            {(formError || sessionEnded) && (
-              <p className="gp-error gp-editor__form-error" role="alert">{sessionEnded ? <SessionEnded /> : formError}</p>
-            )}
-            <div className="gp-editor__grid" key={formRev}>
-              <div className="gp-editor__main">
-                <SpineInput name="title" label="Title" required error={spine.title} value={form.title} onChange={(v) => set("title", v)} large />
-                <SpineInput name="slug" label="Slug" error={spine.slug} value={form.slug} onChange={(v) => set("slug", v)}
-                  help="Part of the entry's public URL. Changing it moves the page to a new URL, and the old one stops working."
-                  note={movedSlug && form.slug === movedSlug ? <>Saved as <code>{movedSlug}</code>: another entry or a site route already uses the title's slug.</> : undefined} />
-                <FieldEditor field={bodyField} value={form.body} onChange={(v) => set("body", v)} idPrefix="gp-entry" error={spine.body} />
-                <SpineInput name="excerpt" label="Excerpt" multiline error={spine.excerpt} value={form.excerpt} onChange={(v) => set("excerpt", v)}
-                  help="A short summary for lists and search results." />
-                {ct.fields.length > 0 && (
-                  <div className="gp-editor__fields">
-                    <FieldList fields={ct.fields} values={form.fields} onChange={setField} errors={errors.fields} />
-                  </div>
-                )}
-              </div>
-              <div className="gp-editor__side">
-                <section className="gp-panel" aria-labelledby="gp-panel-publish">
-                  <h2 id="gp-panel-publish" className="gp-panel__title">Publish</h2>
-                  <p className="gp-editor__status">
-                    <span className={`gp-admin__status gp-admin__status--${entry.status}`}>{statusLabel(entry.status)}</span>
-                    {pendingDraft && <span className="gp-help"> Draft changes are saved but not live.</span>}
-                  </p>
-                  <div className="gp-actions">
-                    {!workingCopy && (
-                      <button type="submit" className={liveUpdate ? "gp-button gp-button--primary" : "gp-button"} aria-busy={busy === "save"}>
-                        {liveUpdate ? "Update" : "Save"}
-                      </button>
-                    )}
-                    {!liveUpdate && !upToDate && (
-                      <button type="button" className="gp-button gp-button--primary" aria-busy={busy === "publish"}
-                        aria-disabled={stale || undefined} aria-describedby={stale ? "gp-editor-state" : undefined} onClick={() => void onPublish()}>
-                        {pendingDraft ? "Publish changes" : "Publish"}
-                      </button>
-                    )}
-                    {published && (
-                      <button type="button" className="gp-button" aria-busy={busy === "unpublish"} onClick={() => void onUnpublish()}>Unpublish</button>
-                    )}
-                    {pendingDraft && (
-                      <button type="button" className="gp-button" aria-busy={busy === "discard"} onClick={() => setConfirmDiscard(true)}>Discard changes</button>
-                    )}
-                  </div>
-                  <p className="gp-editor__state" id="gp-editor-state" data-testid="editor-state">{stateText}</p>
-                  <div className="gp-actions">
-                    {canPreview && (
-                      <button type="button" className="gp-button" aria-expanded={previewOpen} aria-controls={previewOpen ? "gp-preview" : undefined}
-                        onClick={() => setPreviewOpen((o) => !o)}>
-                        Preview
-                      </button>
-                    )}
-                    <button type="button" className="gp-button gp-button--danger" onClick={() => setConfirmDelete(true)}>Delete {singular}</button>
-                  </div>
-                </section>
-                {(ct.templates.length > 1 || ct.hierarchical) && (
-                  <section className="gp-panel" aria-labelledby="gp-panel-attributes">
-                    <h2 id="gp-panel-attributes" className="gp-panel__title">Attributes</h2>
-                    {ct.templates.length > 1 && (
-                      <SpineSelect name="template" label="Template" error={spine.template} value={form.template}
-                        options={ct.templates.includes(form.template) || !form.template ? ct.templates : [form.template, ...ct.templates]}
-                        onChange={(v) => set("template", v)} />
-                    )}
-                    {ct.hierarchical && (
-                      <>
-                        <ParentField type={ct.slug} self={id} value={form.parent_id} error={spine.parent_id} onChange={(v) => set("parent_id", v)} />
-                        <SpineInput name="menu_order" label="Menu order" error={spine.menu_order} number
-                          value={String(form.menu_order)} onChange={(v) => set("menu_order", Number.parseInt(v, 10) || 0)}
-                          help="Lower numbers come first among siblings." />
-                      </>
-                    )}
-                  </section>
-                )}
-                <TagBoxes tags={loaded.tags} value={form.term_ids} onChange={(v) => set("term_ids", v)}
-                  onCreated={(t) => { const l = latest.current.loaded; if (l) commit({ ...l, tags: byName([...l.tags, t]) }); }} />
-              </div>
+      <form ref={formRef} className="gp-editor" noValidate aria-label={`Edit ${singular}`}
+        onSubmit={(e) => { e.preventDefault(); void (workingCopy ? sched.current?.flush(true) : onSave()); }}>
+        {stale && !staleOpen && (
+          <div className="gp-editor__stale" role="alert">
+            <p>{staleTitle} This tab's changes aren't being saved.</p>
+            <div className="gp-actions">
+              <button type="button" className="gp-button gp-button--primary" aria-busy={busy === "reload"} onClick={() => void onLoadLatest()}>Load the latest</button>
+              {staleValues.length > 0 && <button type="button" className="gp-button" onClick={() => setStaleOpen(true)}>Show this tab's changes</button>}
             </div>
-          </form>
-          {previewOpen && (
-            <section id="gp-preview" ref={previewRef} className="gp-preview" aria-labelledby="gp-preview-title">
-              <div className="gp-preview__header">
-                <h2 id="gp-preview-title" className="gp-panel__title gp-preview__title" tabIndex={-1}>Preview</h2>
-                <button type="button" className="gp-button" aria-expanded="true" aria-controls="gp-preview" onClick={() => setPreviewOpen(false)}>Hide preview</button>
+          </div>
+        )}
+        {(formError || sessionEnded) && (
+          <p className="gp-error gp-editor__form-error" role="alert">{sessionEnded ? <SessionEnded /> : formError}</p>
+        )}
+        <div className="gp-editor__grid" key={formRev}>
+          <div className="gp-editor__main">
+            <SpineInput name="title" label="Title" required error={spine.title} value={form.title} onChange={(v) => set("title", v)} large />
+            <SpineInput name="slug" label="Slug" error={spine.slug} value={form.slug} onChange={(v) => set("slug", v)}
+              help="Part of the entry's public URL. Changing it moves the page to a new URL, and the old one stops working."
+              note={movedSlug && form.slug === movedSlug ? <>Saved as <code>{movedSlug}</code>: another entry or a site route already uses the title's slug.</> : undefined} />
+            <FieldEditor field={bodyField} value={form.body} onChange={(v) => set("body", v)} idPrefix="gp-entry" error={spine.body} />
+            <SpineInput name="excerpt" label="Excerpt" multiline error={spine.excerpt} value={form.excerpt} onChange={(v) => set("excerpt", v)}
+              help="A short summary for lists and search results." />
+            {ct.fields.length > 0 && (
+              <div className="gp-editor__fields">
+                <FieldList fields={ct.fields} values={form.fields} onChange={setField} errors={errors.fields} />
               </div>
-              <p className="gp-help">{workingCopy ? "The saved draft, as the site would show it. It refreshes after each save." : "As the site shows it. It refreshes after each save."}</p>
-              <p className="gp-editor__state" aria-hidden="true">{stateText}</p>
-              {/* No scripts: the page renders with its styles and images, and cannot act as the admin. */}
-              <iframe className="gp-preview__frame" title={`Preview of ${heading}`} sandbox="allow-same-origin"
-                src={`${previewBase}/${encodeURIComponent(id)}?r=${previewRev}`} />
+            )}
+          </div>
+          <div className="gp-editor__side">
+            <section className="gp-panel" aria-labelledby="gp-panel-publish">
+              <h2 id="gp-panel-publish" className="gp-panel__title">Publish</h2>
+              <p className="gp-editor__status">
+                <span className={`gp-admin__status gp-admin__status--${entry.status}`}>{statusLabel(entry.status)}</span>
+                {pendingDraft && <span className="gp-help"> Draft changes are saved but not live.</span>}
+              </p>
+              {published && entry.url && (
+                <p className="gp-editor__live">
+                  <a href={entry.url} target="_blank" rel="noopener" aria-describedby={pendingChanges ? "gp-editor-live-note" : undefined}>
+                    View on site<span className="gp-visually-hidden"> (opens in a new tab)</span>
+                  </a>
+                  {pendingChanges && (
+                    <span id="gp-editor-live-note" className="gp-help">
+                      {" "}{canPreview && workingCopy ? "The live page; preview shows your changes." : "The live page, without your unsaved changes."}
+                    </span>
+                  )}
+                </p>
+              )}
+              <div className="gp-actions">
+                {!workingCopy && (
+                  <button type="submit" className={liveUpdate ? "gp-button gp-button--primary" : "gp-button"} aria-busy={busy === "save"}>
+                    {liveUpdate ? "Update" : "Save"}
+                  </button>
+                )}
+                {!liveUpdate && !upToDate && (
+                  <button type="button" className="gp-button gp-button--primary" aria-busy={busy === "publish"}
+                    aria-disabled={stale || undefined} aria-describedby={stale ? "gp-editor-state" : undefined} onClick={() => void onPublish()}>
+                    {pendingDraft ? "Publish changes" : "Publish"}
+                  </button>
+                )}
+                {published && (
+                  <button type="button" className="gp-button" aria-busy={busy === "unpublish"} onClick={() => void onUnpublish()}>Unpublish</button>
+                )}
+                {pendingDraft && (
+                  <button type="button" className="gp-button" aria-busy={busy === "discard"} onClick={() => setConfirmDiscard(true)}>Discard changes</button>
+                )}
+              </div>
+              <p className={stateText === UNSAVED ? "gp-editor__state gp-editor__state--quiet" : "gp-editor__state"} id="gp-editor-state" data-testid="editor-state">{stateText}</p>
+              <div className="gp-actions">
+                {canPreview && (
+                  <button ref={previewButton} type="button" className="gp-button" onClick={() => void onPreview()}>Preview</button>
+                )}
+                <button type="button" className="gp-button gp-button--danger" onClick={() => setConfirmDelete(true)}>Delete {singular}</button>
+              </div>
             </section>
-          )}
+            {(ct.templates.length > 1 || ct.hierarchical) && (
+              <section className="gp-panel" aria-labelledby="gp-panel-attributes">
+                <h2 id="gp-panel-attributes" className="gp-panel__title">Attributes</h2>
+                {ct.templates.length > 1 && (
+                  <SpineSelect name="template" label="Template" error={spine.template} value={form.template}
+                    options={ct.templates.includes(form.template) || !form.template ? ct.templates : [form.template, ...ct.templates]}
+                    onChange={(v) => set("template", v)} />
+                )}
+                {ct.hierarchical && (
+                  <>
+                    <ParentField type={ct.slug} self={id} value={form.parent_id} error={spine.parent_id} onChange={(v) => set("parent_id", v)} />
+                    <SpineInput name="menu_order" label="Menu order" error={spine.menu_order} number
+                      value={String(form.menu_order)} onChange={(v) => set("menu_order", Number.parseInt(v, 10) || 0)}
+                      help="Lower numbers come first among siblings." />
+                  </>
+                )}
+              </section>
+            )}
+            <TagBoxes tags={loaded.tags} value={form.term_ids} onChange={(v) => set("term_ids", v)}
+              onCreated={(t) => { const l = latest.current.loaded; if (l) commit({ ...l, tags: byName([...l.tags, t]) }); }} />
+          </div>
         </div>
-      </div>
+      </form>
+      <Modal open={previewOpen} title="Preview" className="gp-preview" onClose={onPreviewClosed}>
+        <div className="gp-preview__bar">
+          <p className="gp-help">{workingCopy ? "The saved draft, as the site would show it." : "The saved entry, as the site shows it."}</p>
+          <div className="gp-actions">
+            <button type="button" className="gp-button" onClick={() => setPreviewRev((n) => n + 1)}>Reload</button>
+            <CloseButton value="" className="gp-button">Close</CloseButton>
+          </div>
+        </div>
+        {/* No scripts: the page renders with its styles and images, and cannot act as the admin. */}
+        <iframe className="gp-preview__frame" title={`Preview of ${heading}`} sandbox="allow-same-origin"
+          src={`${previewBase}/${encodeURIComponent(id)}?r=${previewRev}`} />
+      </Modal>
       <Modal open={staleOpen} title={staleTitle} className="gp-stale"
         onClose={(v) => { setStaleOpen(false); if (v === "load") void onLoadLatest(); }}>
         <p>

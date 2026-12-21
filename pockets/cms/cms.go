@@ -338,7 +338,7 @@ func Register(m pockets.Mount, repos Repositories, cfg Config) error {
 			MaxUploadBytes: cfg.MaxUploadBytes,
 			PageCache:      cfg.Cache,
 			Logger:         m.Logger,
-			Preview:        preview,
+			PreviewPath:    preview,
 		}, cfg.AdminMiddleware)
 	}
 

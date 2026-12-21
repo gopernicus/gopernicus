@@ -15,14 +15,16 @@ import (
 // stored row, in any status) rendered by the public theme with Page.Preview
 // set. It never passes through the page cache, and the admin may frame it.
 // Without a theme there is nothing to preview with, and nothing is mounted.
-// It reports whether it mounted the route.
-func MountPreview(r pockets.RouteRegistrar, adminPrefix string, d Deps, adminMW []web.Middleware) bool {
+// It returns the preview base it mounted ({adminPrefix}/preview, the path an
+// entry ID is appended to), or "" when it mounted nothing.
+func MountPreview(r pockets.RouteRegistrar, adminPrefix string, d Deps, adminMW []web.Middleware) string {
 	if d.Theme == nil {
-		return false
+		return ""
 	}
+	base := adminPrefix + "/preview"
 	pub := NewPublicHandlers(d.Entries, d.Menus, d.Taxo, d.Media, d.Registry, d.Theme, d.Site)
-	r.Handle("GET", adminPrefix+"/preview/{id}", pub.Preview, adminMW...)
-	return true
+	r.Handle("GET", base+"/{id}", pub.Preview, adminMW...)
+	return base
 }
 
 // Preview renders the working copy of the entry named by the {id} path value.

@@ -39,9 +39,13 @@ type entryJSON struct {
 	UpdatedAt   time.Time                  `json:"updated_at"`
 	// HasDraft reports a pending working copy (GET entries/{id}/draft).
 	HasDraft bool `json:"has_draft"`
+	// URL is the entry's public path at its live slug (a pending draft's
+	// slug does not move it), absent when the type has no route. It is
+	// relative to the cms mount: a pockets.PrefixRegistrar prefix is not in it.
+	URL string `json:"url,omitempty"`
 }
 
-// entrySummaryJSON is one row of an entry list.
+// entrySummaryJSON is one row of an entry list. URL is as on entryJSON.
 type entrySummaryJSON struct {
 	ID          string     `json:"id"`
 	Type        string     `json:"type"`
@@ -50,6 +54,7 @@ type entrySummaryJSON struct {
 	Status      string     `json:"status"`
 	PublishedAt *time.Time `json:"published_at"`
 	UpdatedAt   time.Time  `json:"updated_at"`
+	URL         string     `json:"url,omitempty"`
 }
 
 // entryInput is an entry write. PUT replaces the whole entry: an omitted field
@@ -109,7 +114,7 @@ func (h *handlers) listEntries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = web.RespondJSONOK(w, list.MapPage(page, func(e content.Entry) entrySummaryJSON {
-		return entrySummaryJSON{ID: e.ID, Type: e.Type, Slug: e.Slug, Title: e.Title, Status: string(e.Status), PublishedAt: e.PublishedAt, UpdatedAt: e.UpdatedAt}
+		return entrySummaryJSON{ID: e.ID, Type: e.Type, Slug: e.Slug, Title: e.Title, Status: string(e.Status), PublishedAt: e.PublishedAt, UpdatedAt: e.UpdatedAt, URL: publicURL(ct, e)}
 	}))
 }
 
@@ -233,11 +238,29 @@ func (h *handlers) respondEntry(w http.ResponseWriter, r *http.Request, id strin
 		respondError(w, err)
 		return
 	}
+	out.URL = h.entryURL(e)
 	if out.HasDraft, err = h.hasDraft(r.Context(), id); err != nil {
 		respondError(w, err)
 		return
 	}
 	_ = web.RespondJSON(w, status, out)
+}
+
+// entryURL is e's public path, "" when its type is unknown or has no route.
+func (h *handlers) entryURL(e content.Entry) string {
+	ct, ok := h.registry.Type(e.Type)
+	if !ok {
+		return ""
+	}
+	return publicURL(ct, e)
+}
+
+// publicURL is e's public path as an entry of ct, "" when ct has no route.
+func publicURL(ct content.ContentType, e content.Entry) string {
+	if !ct.Routable {
+		return ""
+	}
+	return content.PublicPath(ct, e.Slug)
 }
 
 // hasDraft reports whether the entry has a pending working copy.
@@ -345,6 +368,7 @@ func (h *handlers) getSingleton(w http.ResponseWriter, r *http.Request) {
 		respondError(w, err)
 		return
 	}
+	out.URL = h.entryURL(e)
 	if out.HasDraft, err = h.hasDraft(r.Context(), e.ID); err != nil {
 		respondError(w, err)
 		return

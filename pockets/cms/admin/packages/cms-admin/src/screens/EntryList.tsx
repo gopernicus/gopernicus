@@ -1,6 +1,7 @@
-// One content type's entries: title search, status filter, order, and cursor
-// paging with "Load more". The filters live in the URL query, so Back from an
-// entry restores the list the editor left.
+// One content type's entries: title search, status filter, the orders the
+// schema offers, and cursor paging with "Load more". The filters live in the
+// URL query, so Back from an entry restores the list the editor left. A
+// published entry with a public URL links to its live page.
 
 import { useEffect, useId, useRef, useState } from "react";
 import type { EntryStatus, EntrySummary } from "@gopernicus/cms-client";
@@ -8,15 +9,9 @@ import { formMessage, useKit } from "@gopernicus/cms-admin-kit";
 import { editableType, ScreenTitle, SessionEnded, useAdmin } from "../context.tsx";
 import { statusOf } from "../boot.ts";
 import { useRouter } from "../router.tsx";
+import { appendUnseen } from "../paging.ts";
 import { listFilters, listSearch, routePath, type ListFilters } from "../routes.ts";
 import { formatDateTime, statusLabel } from "./format.ts";
-
-/** The server's entry orderings (content.OrderFields: created_at only). */
-const ORDERS = [
-  { value: "created_at:desc", label: "Newest first" },
-  { value: "created_at:asc", label: "Oldest first" },
-] as const;
-const ORDER_VALUES: readonly string[] = ORDERS.map((o) => o.value);
 
 const PAGE_SIZE = 20;
 const SEARCH_DELAY_MS = 300;
@@ -36,7 +31,8 @@ export function EntryList({ type }: { type: string }) {
   const { href, search, setSearch } = useRouter();
   const ct = editableType(schema, type)!;
   const plural = ct.plural || ct.slug;
-  const { q: query, status, order } = listFilters(search, ORDER_VALUES);
+  const orderValues = ct.orders.map((o) => o.value);
+  const { q: query, status, order } = listFilters(search, orderValues);
   const [q, setQ] = useState(query);
   const [list, setList] = useState<ListState>({ items: [], cursor: undefined, loading: true, error: "" });
   const filtered = useRef(false);
@@ -54,7 +50,7 @@ export function EntryList({ type }: { type: string }) {
 
   // From the live URL, not this render's filters: the search delay can end after another change.
   const setFilters = (next: Partial<ListFilters>) =>
-    setSearch(listSearch({ ...listFilters(window.location.search, ORDER_VALUES), ...next }, ORDER_VALUES));
+    setSearch(listSearch({ ...listFilters(window.location.search, orderValues), ...next }, orderValues));
 
   // Search waits for a pause in typing.
   useEffect(() => {
@@ -91,8 +87,9 @@ export function EntryList({ type }: { type: string }) {
     try {
       const page = await client.entries.list({ type, q: query, ...(status ? { status } : {}), order, limit: PAGE_SIZE, cursor: list.cursor });
       if (gen !== generation.current) return;
-      setList((l) => ({ items: [...l.items, ...page.items], cursor: page.has_more ? page.next_cursor : undefined, loading: false, error: "" }));
-      announce(`${page.items.length} more loaded.`);
+      const added = appendUnseen(list.items, page.items).length - list.items.length;
+      setList((l) => ({ items: appendUnseen(l.items, page.items), cursor: page.has_more ? page.next_cursor : undefined, loading: false, error: "" }));
+      announce(`${added} more loaded.`);
     } catch (err) {
       if (gen === generation.current) setList((l) => ({ ...l, loading: false, error: formMessage(err), signedOut: statusOf(err) === 401 }));
     }
@@ -127,7 +124,7 @@ export function EntryList({ type }: { type: string }) {
           <div className="gp-field">
             <label htmlFor={ids.order}>Order</label>
             <select id={ids.order} className="gp-select" value={order} onChange={(e) => changed(setFilters)({ order: e.target.value })}>
-              {ORDERS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+              {ct.orders.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
             </select>
           </div>
         </form>
@@ -137,7 +134,7 @@ export function EntryList({ type }: { type: string }) {
         <table className="gp-admin__table">
           <caption className="gp-visually-hidden">{plural}</caption>
           <thead>
-            <tr><th scope="col">Title</th><th scope="col">Status</th><th scope="col">Updated</th></tr>
+            <tr><th scope="col">Title</th><th scope="col">Status</th><th scope="col">Updated</th><th scope="col"><span className="gp-visually-hidden">On the site</span></th></tr>
           </thead>
           <tbody>
             {list.items.map((it) => (
@@ -145,6 +142,13 @@ export function EntryList({ type }: { type: string }) {
                 <th scope="row"><a href={href(routePath({ name: "edit", type, id: it.id }))}>{it.title || it.slug || "(untitled)"}</a></th>
                 <td><span className={`gp-admin__status gp-admin__status--${it.status}`}>{statusLabel(it.status)}</span></td>
                 <td><time dateTime={it.updated_at}>{formatDateTime(it.updated_at)}</time></td>
+                <td>
+                  {it.status === "published" && it.url && (
+                    <a href={it.url} target="_blank" rel="noopener">
+                      View on site<span className="gp-visually-hidden"> for {it.title || it.slug} (opens in a new tab)</span>
+                    </a>
+                  )}
+                </td>
               </tr>
             ))}
           </tbody>

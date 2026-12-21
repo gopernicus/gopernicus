@@ -269,13 +269,16 @@ test("list: search, status filter, order and load more", async ({ page }, info) 
   }
   await open(page, "/content/article");
   await expect(heading(page, "Articles")).toBeVisible();
+  // The orders are the schema's, starting on the server's default.
+  await expect(page.getByLabel("Order").locator("option")).toHaveText(["Newest first", "Oldest first"]);
+  await expect(page.getByLabel("Order")).toHaveValue("created_at:desc");
   // The search runs after a pause in typing; wait for its answer (the
   // unfiltered first page looks the same: these are the newest articles).
   const searched = page.waitForResponse((r) => new URL(r.url()).searchParams.get("q") === run);
   await page.getByLabel("Search titles").fill(run);
   await searched;
   const rows = page.locator("tbody tr");
-  await expect(rows.first().getByRole("link")).toHaveText(`${run} 22`);
+  await expect(rows.first().getByRole("rowheader").getByRole("link")).toHaveText(`${run} 22`);
   await expect(rows).toHaveCount(20);
   await expect(rows.first()).toContainText(/Published|Draft/);
   await expect(rows.first().locator("time")).toHaveAttribute("datetime", /^\d{4}-\d\d-\d\dT/);
@@ -291,18 +294,18 @@ test("list: search, status filter, order and load more", async ({ page }, info) 
 
   // The filters live in the URL, so Back from an entry restores the list.
   await expect(page).toHaveURL((u) => u.pathname === "/studio/content/article" && u.searchParams.get("q") === run && u.searchParams.get("status") === "published");
-  await rows.first().getByRole("link").click();
+  await rows.first().getByRole("rowheader").getByRole("link").click();
   await expect(heading(page, `${run} 20`)).toBeVisible();
   await page.goBack();
   await expect(heading(page, "Articles")).toBeVisible();
   await expect(page.getByLabel("Search titles")).toHaveValue(run);
   await expect(page.getByLabel("Status")).toHaveValue("published");
   await expect(rows).toHaveCount(6);
-  await expect(rows.first().getByRole("link")).toHaveText(`${run} 20`);
+  await expect(rows.first().getByRole("rowheader").getByRole("link")).toHaveText(`${run} 20`);
 
   await page.getByLabel("Status").selectOption("");
   await page.getByLabel("Order").selectOption("created_at:asc");
-  await expect(rows.first().getByRole("link")).toHaveText(`${run} 00`);
+  await expect(rows.first().getByRole("rowheader").getByRole("link")).toHaveText(`${run} 00`);
 
   await page.getByLabel("Search titles").fill(`${run} nothing`);
   await expect(page.getByText("No articles match.")).toBeVisible();
@@ -469,16 +472,21 @@ test("autosave: the draft survives a reload, the preview shows it, and leaving s
   expect(live.title).toBe(title);
   expect(live.has_draft).toBe(true);
 
-  // The preview pane shows the draft, and reloads after the next autosave.
-  await page.getByRole("button", { name: "Preview", exact: true }).click();
-  await expect(page.locator(".gp-editor__side").getByRole("button", { name: "Preview", exact: true })).toHaveAttribute("aria-expanded", "true");
+  // The preview shows the draft, and the next autosave once reopened.
+  const previewButton = page.getByRole("button", { name: "Preview", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Preview" });
   const frame = page.frameLocator(".gp-preview__frame");
+  await previewButton.click();
   await expect(frame.getByRole("heading", { level: 1, name: draftTitle })).toBeVisible();
   await expectAxeClean(page);
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await expect(dialog).toBeHidden();
   const retitled = `${title} (draft 2)`;
   await page.locator("#gp-entry-title").fill(retitled);
   await expect(page.getByTestId("editor-state")).toHaveText(SAVED);
+  await previewButton.click();
   await expect(frame.getByRole("heading", { level: 1, name: retitled })).toBeVisible();
+  await dialog.getByRole("button", { name: "Close" }).click();
   // The public page still shows the live title.
   const pub = await page.request.get(`/articles/${entry.slug}`);
   expect(await pub.text()).toContain(title);
@@ -718,24 +726,121 @@ test("a clean load sends no PUT, rich text included, and a live entry with no dr
   await expect(page.getByRole("button", { name: /^Publish/ })).toHaveCount(0);
 });
 
-test("at 1600 px the preview sits beside an editor that keeps its sidebar", async ({ page }, info) => {
-  await page.setViewportSize({ width: 1600, height: 900 });
-  const title = `Wide ${unique(info)}`;
+/** Records every text the status regions take, so a spec can check what was announced. */
+async function recordAnnouncements(page: Page) {
+  await page.evaluate(() => {
+    const w = window as unknown as { announced: string[] };
+    w.announced = [];
+    const observer = new MutationObserver(() => {
+      for (const el of document.querySelectorAll('[role="status"]')) {
+        const t = el.textContent ?? "";
+        if (t && w.announced[w.announced.length - 1] !== t) w.announced.push(t);
+      }
+    });
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+  });
+}
+const announced = (page: Page) => page.evaluate(() => (window as unknown as { announced: string[] }).announced);
+
+test("Preview: a full-viewport dialog of an edit typed a moment before; Escape and Close return focus; typing is not announced", async ({ page }, info) => {
+  const title = `Previewed ${unique(info)}`;
   const entry = await apiPost<{ id: string }>(page, "/entries", { type: "article", title });
   await open(page, `/content/article/${entry.id}`);
   await expect(heading(page, title)).toBeVisible();
-  await page.getByRole("button", { name: "Preview", exact: true }).click();
-  const pane = page.locator("#gp-preview");
-  await expect(pane.getByRole("button", { name: "Hide preview" })).toBeVisible();
-  await expect(page.frameLocator(".gp-preview__frame").getByRole("heading", { level: 1, name: title })).toBeVisible();
-  const main = (await page.locator(".gp-editor__main").boundingBox())!;
-  const side = (await page.locator(".gp-editor__side").boundingBox())!;
-  const preview = (await pane.boundingBox())!;
-  expect(side.x).toBeGreaterThanOrEqual(main.x + main.width);
-  expect(preview.x).toBeGreaterThanOrEqual(side.x + side.width);
+  await recordAnnouncements(page);
+
+  // Typing waits out the autosave delay quietly: the state line says so, the
+  // status region says nothing.
+  const typed = `${title} typed`;
+  await page.locator("#gp-entry-title").fill(typed);
+  const state = page.getByTestId("editor-state");
+  await expect(state).toHaveText("Unsaved changes");
+  await expect(state).toHaveClass(/gp-editor__state--quiet/);
+  expect(await announced(page)).toEqual([]);
+
+  // Preview, inside the delay: the pending autosave lands first.
+  const previewButton = page.getByRole("button", { name: "Preview", exact: true });
+  await previewButton.click();
+  const dialog = page.getByRole("dialog", { name: "Preview" });
+  await expect(dialog).toBeVisible();
+  const frame = page.frameLocator(".gp-preview__frame");
+  await expect(frame.getByRole("heading", { level: 1, name: typed })).toBeVisible();
   await expect(page.locator(".gp-preview__frame")).toHaveAttribute("sandbox", "allow-same-origin");
+  expect(await announced(page)).not.toContain("Unsaved changes");
+  for (const t of await announced(page)) expect(t).toMatch(/^(Saved \d|Saving…|Couldn't save)/);
+  const vp = page.viewportSize()!;
+  const box = (await dialog.boundingBox())!;
+  expect(box).toEqual({ x: 0, y: 0, width: vp.width, height: vp.height });
   await expectAxeClean(page);
-  await pane.getByRole("button", { name: "Hide preview" }).click();
-  await expect(pane).toHaveCount(0);
+
+  // Reload fetches the preview again.
+  const refetched = page.waitForRequest((r) => r.url().includes(`/studio/preview/${entry.id}`));
+  await dialog.getByRole("button", { name: "Reload" }).click();
+  await refetched;
+  await expect(frame.getByRole("heading", { level: 1, name: typed })).toBeVisible();
+
+  // Escape closes it, and focus is back on Preview.
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(previewButton).toBeFocused();
+
+  // Close does the same, opened from the keyboard.
+  await previewButton.focus();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(previewButton).toBeFocused();
+
+  // At 390 px the dialog still fills the viewport.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await previewButton.click();
+  await expect(frame.getByRole("heading", { level: 1, name: typed })).toBeVisible();
+  expect(await dialog.boundingBox()).toEqual({ x: 0, y: 0, width: 390, height: 844 });
+  await expectAxeClean(page);
+  await page.keyboard.press("Escape");
+  await expect(previewButton).toBeFocused();
+  await expectNoCspViolations(page);
+});
+
+test("View on site opens the live page from the list and the editor, and says when it lags the draft", async ({ page }, info) => {
+  const title = `On site ${unique(info)}`;
+  const live = await apiPost<{ id: string; slug: string; url: string }>(page, "/entries", { type: "article", title, status: "published" });
+  expect(live.url).toBe(`/articles/${live.slug}`);
+  const draft = await apiPost<{ id: string }>(page, "/entries", { type: "article", title: `${title} draft` });
+
+  // The list: a published row links to its page, a draft row does not.
+  await open(page, `/content/article?q=${encodeURIComponent(title)}`);
+  const liveRow = page.locator("tbody tr").filter({ has: page.getByRole("link", { name: title, exact: true }) });
+  const draftRow = page.locator("tbody tr").filter({ has: page.getByRole("link", { name: `${title} draft` }) });
+  await expect(draftRow).toHaveCount(1);
+  await expect(draftRow.getByRole("link", { name: /^View on site/ })).toHaveCount(0);
+  const rowLink = liveRow.getByRole("link", { name: `View on site for ${title} (opens in a new tab)` });
+  await expect(rowLink).toHaveAttribute("target", "_blank");
+  const [fromList] = await Promise.all([page.waitForEvent("popup"), rowLink.click()]);
+  await expect(fromList.getByRole("heading", { level: 1, name: title })).toBeVisible();
+  expect(new URL(fromList.url()).pathname).toBe(live.url);
+  await fromList.close();
+  await expectAxeClean(page);
+
+  // The editor: the link, and once a draft is pending, the note.
+  await open(page, `/content/article/${live.id}`);
+  await expect(heading(page, title)).toBeVisible();
+  const editorLink = page.getByRole("link", { name: "View on site (opens in a new tab)" });
+  await expect(editorLink).toHaveAttribute("href", live.url);
+  await expect(page.locator("#gp-editor-live-note")).toHaveCount(0);
+  await page.locator("#gp-entry-title").fill(`${title} retitled`);
+  await expect(page.locator("#gp-editor-live-note")).toHaveText("The live page; preview shows your changes.");
+  await expect(editorLink).toHaveAttribute("aria-describedby", "gp-editor-live-note");
+  await expect(page.getByTestId("editor-state")).toHaveText(SAVED);
+  const [fromEditor] = await Promise.all([page.waitForEvent("popup"), editorLink.click()]);
+  await expect(fromEditor.getByRole("heading", { level: 1, name: title })).toBeVisible();
+  await fromEditor.close();
+  await expectAxeClean(page);
+
+  // A never-published entry has no live page to link to.
+  await open(page, `/content/article/${draft.id}`);
+  await expect(heading(page, `${title} draft`)).toBeVisible();
+  await expect(page.getByRole("link", { name: /^View on site/ })).toHaveCount(0);
   await expectNoCspViolations(page);
 });
