@@ -59,6 +59,9 @@ createAdmin({ basePath: "/admin", loginUrl: "/login" }).mount(document.getElemen
   replaced by `/preview`). Set it when the browser reaches the cms under
   another path than the one it mounted at: a proxy, or a host that mounts the
   pocket under a `pockets.PrefixRegistrar` prefix.
+- The preview frame runs no scripts, so once focus is inside the framed
+  page Escape goes to that page and the dialog stays open, in every engine.
+  The dialog's Close button stays visible at the top; Shift+Tab reaches it.
 - Entry and list-row `url`s (contract 0.6), which "View on site" links to,
   are the live public paths relative to the cms mount. A host that mounts the
   pocket under a `pockets.PrefixRegistrar` prefix gets paths without that
@@ -94,7 +97,7 @@ found, with no redirect.
 | `/` | Home: every content type, with its list and a new entry |
 | `/content/{type}` | The type's entries: search (`q`), status and the orders the schema offers (the first is the server's default), kept in the URL query so Back restores them; "Load more"; "View on site" on a published row with a public URL |
 | `/content/{type}/new` | Create an entry from a title |
-| `/content/{type}/{id}` | The entry editor: autosave (the delay before a save shows quietly, unannounced), Publish, a full-size preview dialog (after any pending autosave lands; Reload, Close or Escape), "View on site" for a published entry (with pending changes it notes the link shows the live page), delete; tags ticked in the sidebar, and "Add tag" makes one in place |
+| `/content/{type}/{id}` | The entry editor: autosave (the delay before a save shows quietly, unannounced), Publish, a full-size preview dialog (after any pending autosave lands, and not while the editor is stale or a save was refused; Reload, Close or Escape), "View on site" for a published entry (with pending changes it notes the link shows the live page), delete; tags ticked in the sidebar, and "Add tag" makes one in place |
 | `/settings/{type}` | A singleton type's settings (reserved; not built) |
 | `/media` | Media library (reserved; not built) |
 | `/tags` | Tags: add, rename, edit the slug (it moves the tag's public URL, `/tag/{slug}`), delete |

@@ -181,7 +181,7 @@ func buildAPI(t *testing.T, cache cacher.Storer, adminMW []web.Middleware) (http
 	svc.SetWorkingCopy(&memDrafts{store: store, byEntry: map[string]content.Draft{}}, &memRevisions{store: store})
 	f := newFakes()
 	h := web.NewWebHandler()
-	Mount(h, Deps{Registry: reg, Entries: svc, Terms: f, Menus: f, Media: f, Inquiries: f, PageCache: cache}, adminMW)
+	Mount(h, Deps{Registry: reg, Entries: svc, Terms: f, Menus: f, Media: f, Inquiries: f, PageCache: cache, PublicRoutes: true}, adminMW)
 	return h, f
 }
 
@@ -388,13 +388,52 @@ func TestEntryOrders(t *testing.T) {
 			t.Errorf("first order %q = %+v, want the default %+v", o.Value, got, content.DefaultOrder)
 		}
 	}
+	for field := range content.OrderFields {
+		if !slices.ContainsFunc(entryOrders, func(o orderJSON) bool { f, _, _ := strings.Cut(o.Value, ":"); return f == field }) {
+			t.Errorf("order field %q is in no advertised order", field)
+		}
+	}
 }
 
-// TestEntryURL: url is the live public path on an entry and a list row, kept
-// at the live slug while a draft renames it, and absent for a type with no
-// route.
+// urlAPI mounts the admin API over landing (/landings/{slug}), a root
+// type, a hierarchical page with no prefix and the settings singleton.
+func urlAPI(t *testing.T, publicRoutes bool) http.Handler {
+	t.Helper()
+	reg := content.NewRegistry()
+	if err := reg.RegisterKind(content.FieldKindDef{Name: "map/location", Validate: func(_ content.FieldDef, v json.RawMessage) (json.RawMessage, error) { return v, nil }}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.RegisterBlock(hero); err != nil {
+		t.Fatal(err)
+	}
+	for _, ct := range []content.ContentType{
+		landing,
+		{Slug: "post", Singular: "Post", Plural: "Posts", Routable: true, RoutePrefix: content.RootPrefix},
+		{Slug: "page", Singular: "Page", Plural: "Pages", Routable: true, Hierarchical: true},
+		settings,
+	} {
+		if err := reg.Register(ct); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := reg.Check(); err != nil {
+		t.Fatal(err)
+	}
+	store := &memEntries{byID: map[string]content.Entry{}, terms: map[string][]string{}}
+	svc := entrysvc.NewService(store, reg, sdk.NewIDGenerator(sdk.UUIDv7()), nil)
+	svc.SetWorkingCopy(&memDrafts{store: store, byEntry: map[string]content.Draft{}}, &memRevisions{store: store})
+	f := newFakes()
+	h := web.NewWebHandler()
+	Mount(h, Deps{Registry: reg, Entries: svc, Terms: f, Menus: f, Media: f, Inquiries: f, PublicRoutes: publicRoutes}, nil)
+	return h
+}
+
+// TestEntryURL: url is the public path at the live slug on an entry and a
+// list row, kept while a draft renames it, at the root for a root type and a
+// hierarchical type with no prefix, and absent for a type with no route or
+// when no public routes are mounted.
 func TestEntryURL(t *testing.T) {
-	h := newAPI(t)
+	h := urlAPI(t, true)
 	var e entryJSON
 	if code := call(t, h, "POST", Prefix+"/entries", `{"type":"landing","title":"Spring Drive"}`, &e); code != http.StatusCreated {
 		t.Fatalf("create status = %d", code)
@@ -415,12 +454,40 @@ func TestEntryURL(t *testing.T) {
 	if code := call(t, h, "GET", Prefix+"/entries?type=landing", "", &page); code != http.StatusOK || len(page.Items) != 1 || page.Items[0].URL != "/landings/spring-drive" {
 		t.Errorf("list = %d %+v", code, page.Items)
 	}
+	for _, tc := range []struct{ typ, title, want string }{
+		{"post", "Root Post", "/root-post"},
+		{"page", "About Us", "/about-us"},
+	} {
+		var r entryJSON
+		if code := call(t, h, "POST", Prefix+"/entries", `{"type":"`+tc.typ+`","title":"`+tc.title+`"}`, &r); code != http.StatusCreated || r.URL != tc.want {
+			t.Errorf("%s: create = %d url %q, want %q", tc.typ, code, r.URL, tc.want)
+		}
+	}
 	var single map[string]json.RawMessage
 	if code := call(t, h, "PUT", Prefix+"/singletons/settings", `{"fields":{"tagline":"x"}}`, &single); code != http.StatusCreated {
 		t.Fatalf("singleton status = %d", code)
 	}
 	if u, ok := single["url"]; ok {
 		t.Errorf("singleton url = %s, want absent", u)
+	}
+
+	// No Theme and no Views: no public route serves an entry, so no url.
+	bare := urlAPI(t, false)
+	var raw map[string]json.RawMessage
+	if code := call(t, bare, "POST", Prefix+"/entries", `{"type":"landing","title":"Spring Drive"}`, &raw); code != http.StatusCreated {
+		t.Fatalf("bare create status = %d", code)
+	}
+	if u, ok := raw["url"]; ok {
+		t.Errorf("url without public routes = %s, want absent", u)
+	}
+	var rows struct {
+		Items []map[string]json.RawMessage `json:"items"`
+	}
+	if code := call(t, bare, "GET", Prefix+"/entries?type=landing", "", &rows); code != http.StatusOK || len(rows.Items) != 1 {
+		t.Fatalf("bare list = %d %+v", code, rows.Items)
+	}
+	if u, ok := rows.Items[0]["url"]; ok {
+		t.Errorf("list url without public routes = %s, want absent", u)
 	}
 }
 

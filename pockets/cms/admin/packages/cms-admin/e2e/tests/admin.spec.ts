@@ -783,10 +783,26 @@ test("Preview: a full-viewport dialog of an edit typed a moment before; Escape a
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   await expect(previewButton).toBeFocused();
+  // Chromium fires the dialog's close event at the next animation frame,
+  // which headless runs only on demand: let it land before reopening.
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(done)));
 
-  // Close does the same, opened from the keyboard.
+  // Close does the same, opened and closed from the keyboard.
   await previewButton.focus();
   await page.keyboard.press("Enter");
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Close" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeHidden();
+  await expect(previewButton).toBeFocused();
+
+  // With focus inside the framed page, Escape goes to the page (it has no
+  // scripts to pass it on) and the dialog stays open in every engine; Close
+  // stays visible and closes it.
+  await previewButton.click();
+  await expect(frame.getByRole("heading", { level: 1, name: typed })).toBeVisible();
+  await frame.locator("body").click({ position: { x: 5, y: 5 } });
+  await page.keyboard.press("Escape");
   await expect(dialog).toBeVisible();
   await dialog.getByRole("button", { name: "Close" }).click();
   await expect(dialog).toBeHidden();
@@ -800,6 +816,27 @@ test("Preview: a full-viewport dialog of an edit typed a moment before; Escape a
   await expectAxeClean(page);
   await page.keyboard.press("Escape");
   await expect(previewButton).toBeFocused();
+  await expectNoCspViolations(page);
+});
+
+test("Preview waits for the pending save, and stays closed when it is refused", async ({ page }, info) => {
+  const title = `Refused preview ${unique(info)}`;
+  const entry = await apiPost<{ id: string }>(page, "/entries", { type: "article", title });
+  // Drafts are lenient (required fields are checked on publish), so the
+  // refusal is the server's answer stood in for.
+  await page.route(`**${API}/entries/${entry.id}/draft`, (route) => route.request().method() === "PUT"
+    ? route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({
+        message: "validation failed", code: "validation_failed", fields: [{ field: "title", message: "Title is required." }] }) })
+    : route.fallback());
+  await open(page, `/content/article/${entry.id}`);
+  await expect(heading(page, title)).toBeVisible();
+  const titleInput = page.locator("#gp-entry-title");
+  await titleInput.fill("");
+  await page.getByRole("button", { name: "Preview", exact: true }).click();
+  await expect(page.locator("#gp-entry-title-error")).toHaveText("Title is required.");
+  await expect(titleInput).toHaveAttribute("aria-invalid", "true");
+  await expect(titleInput).toBeFocused();
+  await expect(page.getByRole("dialog", { name: "Preview" })).toBeHidden();
   await expectNoCspViolations(page);
 });
 

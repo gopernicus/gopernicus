@@ -144,6 +144,9 @@ type Deps struct {
 	// {adminPrefix}/preview; it needs a Theme), "" when there is none. GET
 	// schema tells the admin through capabilities.preview and preview_path.
 	PreviewPath string
+	// PublicRoutes reports that the public entry routes are mounted (a Theme
+	// or Views); without them an entry has no url.
+	PublicRoutes bool
 }
 
 // Mount registers the admin API on r. adminMW is the host's admin gate; the
@@ -159,7 +162,7 @@ func Mount(r pockets.RouteRegistrar, d Deps, adminMW []web.Middleware) {
 	h := &handlers{
 		registry: d.Registry, entries: d.Entries, terms: d.Terms, menus: d.Menus,
 		media: d.Media, inquiries: d.Inquiries, maxUploadBytes: d.MaxUploadBytes,
-		previewPath: d.PreviewPath,
+		previewPath: d.PreviewPath, publicRoutes: d.PublicRoutes,
 	}
 	inner := slices.Clone(adminMW)
 	if p := newPurger(d.PageCache, d.Logger); p != nil {
@@ -229,6 +232,7 @@ type handlers struct {
 	inquiries      inquiryService
 	maxUploadBytes int64
 	previewPath    string
+	publicRoutes   bool
 }
 
 // guard refuses cross-origin browser requests and, on unsafe methods, any

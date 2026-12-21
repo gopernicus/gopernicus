@@ -39,9 +39,10 @@ type entryJSON struct {
 	UpdatedAt   time.Time                  `json:"updated_at"`
 	// HasDraft reports a pending working copy (GET entries/{id}/draft).
 	HasDraft bool `json:"has_draft"`
-	// URL is the entry's public path at its live slug (a pending draft's
-	// slug does not move it), absent when the type has no route. It is
-	// relative to the cms mount: a pockets.PrefixRegistrar prefix is not in it.
+	// URL is the public path at the live slug; served only while published.
+	// A pending draft's slug does not move it. It is absent when the type has
+	// no route or the host mounts no public routes, and relative to the cms
+	// mount: a pockets.PrefixRegistrar prefix is not in it.
 	URL string `json:"url,omitempty"`
 }
 
@@ -114,7 +115,7 @@ func (h *handlers) listEntries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = web.RespondJSONOK(w, list.MapPage(page, func(e content.Entry) entrySummaryJSON {
-		return entrySummaryJSON{ID: e.ID, Type: e.Type, Slug: e.Slug, Title: e.Title, Status: string(e.Status), PublishedAt: e.PublishedAt, UpdatedAt: e.UpdatedAt, URL: publicURL(ct, e)}
+		return entrySummaryJSON{ID: e.ID, Type: e.Type, Slug: e.Slug, Title: e.Title, Status: string(e.Status), PublishedAt: e.PublishedAt, UpdatedAt: e.UpdatedAt, URL: h.publicURL(ct, e)}
 	}))
 }
 
@@ -252,12 +253,13 @@ func (h *handlers) entryURL(e content.Entry) string {
 	if !ok {
 		return ""
 	}
-	return publicURL(ct, e)
+	return h.publicURL(ct, e)
 }
 
-// publicURL is e's public path as an entry of ct, "" when ct has no route.
-func publicURL(ct content.ContentType, e content.Entry) string {
-	if !ct.Routable {
+// publicURL is e's public path as an entry of ct, "" when ct has no route or
+// no public routes are mounted.
+func (h *handlers) publicURL(ct content.ContentType, e content.Entry) string {
+	if !h.publicRoutes || !ct.Routable {
 		return ""
 	}
 	return content.PublicPath(ct, e.Slug)

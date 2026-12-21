@@ -29,7 +29,7 @@ const noErrors: RoutedErrors = { spine: {}, fields: {}, form: [] };
 /** The state line while an edit waits out the autosave delay: shown quietly, never announced. */
 const UNSAVED = "Unsaved changes";
 
-type Busy = "" | "save" | "publish" | "unpublish" | "delete" | "discard" | "reload";
+type Busy = "" | "save" | "publish" | "unpublish" | "delete" | "discard" | "reload" | "preview";
 
 interface Loaded {
   entry: Entry;
@@ -96,6 +96,8 @@ export function EntryEditor({ type, id }: { type: string; id: string }) {
   const [formRev, setFormRev] = useState(0);
   const formRef = useRef<HTMLFormElement>(null);
   const previewButton = useRef<HTMLButtonElement>(null);
+  /** The state line when the preview opened; the status region is inert behind the dialog. */
+  const previewFrom = useRef<string | null>(null);
   /** The slug the server moved this just-created entry to, said by the slug field until it changes. */
   const [movedSlug] = useState(() => (createdSlug?.id === id ? createdSlug.slug : ""));
   useEffect(() => {
@@ -550,18 +552,27 @@ export function EntryEditor({ type, id }: { type: string; id: string }) {
     navigate(routePath({ name: "list", type }), { force: true });
   }));
 
-  // A pending autosave lands first, so the dialog shows the latest draft.
-  const onPreview = async () => {
+  // A pending autosave lands first, so the dialog shows the latest draft. A
+  // stale editor stays (its banner says why); a save that failed stays too,
+  // with focus on the first field in error.
+  const onPreview = () => run("preview", async () => {
     if (previewOpen) return;
-    await sched.current?.settle();
-    if (mounted.current) setPreviewOpen(true);
-  };
+    const out = sched.current ? await sched.current.settle() : "clean";
+    if (!mounted.current || out === "stale") return;
+    if (out === "unsaved") {
+      setFocusErrors((n) => n + 1);
+      return;
+    }
+    setPreviewOpen(true);
+  });
   // The dialog hands focus back to what had it, but a click does not focus a
   // button in Safari, so there it would land on the main region; Preview takes
-  // it back (a no-op where the browser already returned it).
+  // it back (a no-op where the browser already returned it). A save that
+  // landed or failed while it was open went unheard, so it is said now.
   const onPreviewClosed = () => {
     setPreviewOpen(false);
     previewButton.current?.focus();
+    if (stateText !== previewFrom.current && (announced.current === "saved" || phase === "retrying")) announce(stateText);
   };
 
   const spine = errors.spine;
@@ -579,6 +590,8 @@ export function EntryEditor({ type, id }: { type: string; id: string }) {
   // The live page differs from what the editor shows: a saved draft, or edits not yet saved.
   const pendingChanges = workingCopy ? entry.has_draft || dirty : dirty;
   const heading = loaded.saved.title || `Untitled ${singular}`;
+  if (previewOpen && previewFrom.current === null) previewFrom.current = stateText;
+  if (!previewOpen) previewFrom.current = null;
   return (
     <>
       {header(heading, `Edit ${singular}: ${loaded.saved.title}`)}
@@ -652,7 +665,7 @@ export function EntryEditor({ type, id }: { type: string; id: string }) {
               <p className={stateText === UNSAVED ? "gp-editor__state gp-editor__state--quiet" : "gp-editor__state"} id="gp-editor-state" data-testid="editor-state">{stateText}</p>
               <div className="gp-actions">
                 {canPreview && (
-                  <button ref={previewButton} type="button" className="gp-button" onClick={() => void onPreview()}>Preview</button>
+                  <button ref={previewButton} type="button" className="gp-button" aria-busy={busy === "preview"} onClick={() => void onPreview()}>Preview</button>
                 )}
                 <button type="button" className="gp-button gp-button--danger" onClick={() => setConfirmDelete(true)}>Delete {singular}</button>
               </div>
@@ -681,12 +694,10 @@ export function EntryEditor({ type, id }: { type: string; id: string }) {
         </div>
       </form>
       <Modal open={previewOpen} title="Preview" className="gp-preview" onClose={onPreviewClosed}>
-        <div className="gp-preview__bar">
-          <p className="gp-help">{workingCopy ? "The saved draft, as the site would show it." : "The saved entry, as the site shows it."}</p>
-          <div className="gp-actions">
-            <button type="button" className="gp-button" onClick={() => setPreviewRev((n) => n + 1)}>Reload</button>
-            <CloseButton value="" className="gp-button">Close</CloseButton>
-          </div>
+        <p className="gp-help gp-preview__note">{workingCopy ? "The saved draft, as the site would show it." : "The saved entry, as the site shows it."}</p>
+        <div className="gp-actions gp-preview__actions">
+          <button type="button" className="gp-button" onClick={() => setPreviewRev((n) => n + 1)}>Reload</button>
+          <CloseButton value="" className="gp-button">Close</CloseButton>
         </div>
         {/* No scripts: the page renders with its styles and images, and cannot act as the admin. */}
         <iframe className="gp-preview__frame" title={`Preview of ${heading}`} sandbox="allow-same-origin"

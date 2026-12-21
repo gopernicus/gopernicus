@@ -172,14 +172,22 @@
     margin: 0; border: 0; border-radius: 0; padding: 0.75rem 1rem;
   }
   .gp-preview[open] {
-    display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
-    gap: 0.5rem 1rem; align-items: center;
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-rows: auto minmax(0, 1fr);
+    grid-template-areas: "title note actions" "frame frame frame"; gap: 0.5rem 1rem; align-items: center;
   }
-  .gp-preview > .gp-dialog__title { margin: 0; }
-  .gp-preview__bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.5rem 1rem; }
-  .gp-preview__bar > .gp-help { margin: 0; }
+  /* Narrow: the title and its buttons keep one row, the note drops below. */
+  @media (width <= 40rem) {
+    .gp-preview[open] {
+      grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto minmax(0, 1fr);
+      grid-template-areas: "title actions" "note note" "frame frame";
+    }
+    .gp-preview > .gp-preview__note { justify-self: start; }
+  }
+  .gp-preview > .gp-dialog__title { grid-area: title; margin: 0; }
+  .gp-preview__note { grid-area: note; justify-self: end; margin: 0; }
+  .gp-preview__actions { grid-area: actions; margin: 0; }
   .gp-preview__frame {
-    grid-column: 1 / -1; align-self: stretch; display: block; inline-size: 100%; block-size: 100%; box-sizing: border-box;
+    grid-area: frame; align-self: stretch; display: block; inline-size: 100%; block-size: 100%; box-sizing: border-box;
     border: 1px solid var(--gp-border); border-radius: var(--gp-radius); background: white;
   }
 

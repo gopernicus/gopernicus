@@ -105,10 +105,11 @@ export interface Entry {
   /** True when a saved working copy differs from the live entry. */
   has_draft: boolean;
   /**
-   * The entry's public path at its live slug (a pending draft's slug does not
-   * move it); absent when the type has no route. It is relative to the cms
-   * mount: a host that mounts the pocket under a `pockets.PrefixRegistrar`
-   * prefix gets paths without that prefix.
+   * The public path at the live slug; served only while published. A pending
+   * draft's slug does not move it. Absent when the type has no route or the
+   * host mounts no public routes. It is relative to the cms mount: a host
+   * that mounts the pocket under a `pockets.PrefixRegistrar` prefix gets
+   * paths without that prefix.
    */
   url?: string;
 }

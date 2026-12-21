@@ -87,9 +87,11 @@ export function EntryList({ type }: { type: string }) {
     try {
       const page = await client.entries.list({ type, q: query, ...(status ? { status } : {}), order, limit: PAGE_SIZE, cursor: list.cursor });
       if (gen !== generation.current) return;
-      const added = appendUnseen(list.items, page.items).length - list.items.length;
-      setList((l) => ({ items: appendUnseen(l.items, page.items), cursor: page.has_more ? page.next_cursor : undefined, loading: false, error: "" }));
-      announce(`${added} more loaded.`);
+      // One merge, of the rows this call started from: a fresh load would have
+      // bumped the generation, and the busy guard admits one load more at a time.
+      const items = appendUnseen(list.items, page.items);
+      setList({ items, cursor: page.has_more ? page.next_cursor : undefined, loading: false, error: "" });
+      announce(`${items.length - list.items.length} more loaded.`);
     } catch (err) {
       if (gen === generation.current) setList((l) => ({ ...l, loading: false, error: formMessage(err), signedOut: statusOf(err) === 401 }));
     }
