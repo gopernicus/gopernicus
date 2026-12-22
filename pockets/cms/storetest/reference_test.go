@@ -119,6 +119,65 @@ func (r refDrafts) DeleteDraft(_ context.Context, entryID string, expected time.
 	return nil
 }
 
+func (r refDrafts) GetDrafts(_ context.Context, entryIDs []string) (map[string]content.Draft, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := map[string]content.Draft{}
+	for _, id := range entryIDs {
+		if d, ok := r.drafts[id]; ok {
+			out[id] = d
+		}
+	}
+	return out, nil
+}
+
+// draftOrderField is the cursor order field ListDrafts pages by.
+const draftOrderField = "updated_at"
+
+func (r refDrafts) ListDrafts(_ context.Context, q content.DraftQuery) (list.Page[content.Draft], error) {
+	req := list.Request{Cursor: q.Cursor, Limit: q.Limit}
+	if err := req.Validate(); err != nil {
+		return list.Page[content.Draft]{}, err
+	}
+	cur, err := list.DecodeCursor(q.Cursor, draftOrderField)
+	if err != nil {
+		return list.Page[content.Draft]{}, err
+	}
+	var cv time.Time
+	if cur != nil {
+		var ok bool
+		if cv, ok = cur.OrderValue.(time.Time); !ok {
+			return list.Page[content.Draft]{}, fmt.Errorf("cursor order value must be a timestamp: %w", sdk.ErrInvalidInput)
+		}
+	}
+	r.mu.RLock()
+	var items []content.Draft
+	for id, d := range r.drafts {
+		if e, ok := r.entries[id]; !ok || e.Type != q.Type {
+			continue
+		}
+		// Strictly after the cursor in (updated_at, entry_id) descending order.
+		if cur != nil && (d.UpdatedAt.After(cv) || d.UpdatedAt.Equal(cv) && d.EntryID >= cur.PK) {
+			continue
+		}
+		items = append(items, d)
+	}
+	r.mu.RUnlock()
+	sort.Slice(items, func(i, j int) bool {
+		if !items[i].UpdatedAt.Equal(items[j].UpdatedAt) {
+			return items[i].UpdatedAt.After(items[j].UpdatedAt)
+		}
+		return items[i].EntryID > items[j].EntryID
+	})
+	limit := req.NormalizedLimit(list.Limits{})
+	if len(items) > limit+1 {
+		items = items[:limit+1]
+	}
+	return list.TrimPage(items, limit, func(d content.Draft) (string, error) {
+		return list.EncodeCursor(draftOrderField, d.UpdatedAt, d.EntryID)
+	})
+}
+
 type refRevisions struct{ *reference }
 
 func (r refRevisions) AppendRevision(_ context.Context, rev content.Revision) (content.Revision, error) {

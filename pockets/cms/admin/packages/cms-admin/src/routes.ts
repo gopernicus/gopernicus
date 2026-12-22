@@ -4,7 +4,7 @@
 // /settings, so no type slug collides with a fixed screen, the server's /api
 // and /preview, or the /plugins prefix slice 5's plugin screens take.
 
-import type { EntryStatus } from "@gopernicus/cms-client";
+import type { EntryListStatus } from "@gopernicus/cms-client";
 
 /** Where the admin is. Rows for screens not built yet render Not found. */
 export type Route =
@@ -113,28 +113,34 @@ export function routePath(route: Route): string {
 /** An entry list's filters, which live in its URL query so Back restores them. */
 export interface ListFilters {
   q: string;
-  status: "" | EntryStatus;
+  status: "" | EntryListStatus;
   order: string;
 }
 
-/** The filters in a list's query string; an unknown status is any, an unknown order the first of orders. */
+/**
+ * The filters in a list's query string; an unknown status is any, an unknown
+ * order the first of orders. "pending" takes no search or order, so they read
+ * as empty and the first of orders.
+ */
 export function listFilters(search: string, orders: readonly string[]): ListFilters {
   const p = new URLSearchParams(search);
   const status = p.get("status");
   const order = p.get("order");
+  const pending = status === "pending";
   return {
-    q: (p.get("q") ?? "").trim(),
-    status: status === "draft" || status === "published" ? status : "",
-    order: order !== null && orders.includes(order) ? order : orders[0] ?? "",
+    q: pending ? "" : (p.get("q") ?? "").trim(),
+    status: status === "draft" || status === "published" || pending ? status : "",
+    order: !pending && order !== null && orders.includes(order) ? order : orders[0] ?? "",
   };
 }
 
-/** The query string ("" or "?…") of a list's filters; empty filters and the first of orders are left out. */
+/** The query string ("" or "?…") of a list's filters; empty filters, the first of orders, and search and order with "pending" are left out. */
 export function listSearch(f: ListFilters, orders: readonly string[]): string {
   const p = new URLSearchParams();
-  if (f.q) p.set("q", f.q);
+  const pending = f.status === "pending";
+  if (f.q && !pending) p.set("q", f.q);
   if (f.status) p.set("status", f.status);
-  if (f.order && f.order !== orders[0]) p.set("order", f.order);
+  if (f.order && f.order !== orders[0] && !pending) p.set("order", f.order);
   const s = p.toString();
   return s ? "?" + s : "";
 }

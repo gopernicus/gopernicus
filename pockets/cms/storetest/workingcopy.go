@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -248,6 +249,150 @@ func testDraftsConcurrentWriters(t *testing.T, repos cms.Repositories) {
 	race("delete", func(int) error { return repo.DeleteDraft(ctx, e.ID, current.UpdatedAt) })
 	if _, err := repo.GetDraft(ctx, e.ID); !errors.Is(err, sdk.ErrNotFound) {
 		t.Errorf("GetDraft after the delete race = %v, want ErrNotFound", err)
+	}
+}
+
+// putDraft stores a draft on entryID at the given time, failing the test on error.
+func putDraft(t *testing.T, repos cms.Repositories, entryID, snapshot string, at time.Time) content.Draft {
+	t.Helper()
+	d, err := repos.Drafts.PutDraft(context.Background(), content.Draft{EntryID: entryID, Snapshot: snapshot, UpdatedAt: at}, time.Time{})
+	if err != nil {
+		t.Fatalf("PutDraft %s: %v", entryID, err)
+	}
+	return d
+}
+
+// testDraftsGetDrafts: GetDrafts returns the drafts of the ids asked for, keyed
+// by entry id, leaving out entries without a draft, unknown ids and blanks;
+// duplicates are harmless and no ids is an empty (non-nil) map.
+func testDraftsGetDrafts(t *testing.T, repos cms.Repositories) {
+	requireWorkingCopy(t, repos)
+	ctx := context.Background()
+	a, b, bare := seedEntry(t, repos, "many-a"), seedEntry(t, repos, "many-b"), seedEntry(t, repos, "many-bare")
+	putDraft(t, repos, a.ID, exactText, suiteBase.Add(time.Minute))
+	putDraft(t, repos, b.ID, `{"title":"b"}`, suiteBase.Add(2*time.Minute))
+
+	got, err := repos.Drafts.GetDrafts(ctx, []string{a.ID, bare.ID, "no-such-entry", "", b.ID, a.ID})
+	if err != nil {
+		t.Fatalf("GetDrafts: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("GetDrafts returned %d drafts, want 2: %+v", len(got), got)
+	}
+	if d := got[a.ID]; d.EntryID != a.ID || d.Snapshot != exactText || !d.UpdatedAt.Equal(suiteBase.Add(time.Minute)) {
+		t.Errorf("GetDrafts[a] = %+v, want the exact snapshot", d)
+	}
+	if d := got[b.ID]; d.Snapshot != `{"title":"b"}` || !d.UpdatedAt.Equal(suiteBase.Add(2*time.Minute)) {
+		t.Errorf("GetDrafts[b] = %+v", d)
+	}
+	if _, ok := got[bare.ID]; ok {
+		t.Error("GetDrafts returned a draft for an entry without one")
+	}
+	for _, in := range [][]string{nil, {}} {
+		empty, err := repos.Drafts.GetDrafts(ctx, in)
+		if err != nil || empty == nil || len(empty) != 0 {
+			t.Errorf("GetDrafts(%v) = %v, %v; want an empty map", in, empty, err)
+		}
+	}
+}
+
+// collectDrafts walks every page of ListDrafts(typ) at limit, failing on a
+// page over the limit or a draft listed twice.
+func collectDrafts(t *testing.T, repo content.DraftRepository, typ string, limit int) []content.Draft {
+	t.Helper()
+	q := content.DraftQuery{Type: typ, Limit: limit}
+	var out []content.Draft
+	seen := map[string]bool{}
+	for i := 0; i < 100; i++ {
+		page, err := repo.ListDrafts(context.Background(), q)
+		if err != nil {
+			t.Fatalf("ListDrafts(page %d): %v", i, err)
+		}
+		if page.Items == nil {
+			t.Fatalf("ListDrafts(page %d) returned nil items; an empty page is []", i)
+		}
+		if len(page.Items) > limit {
+			t.Fatalf("page %d returned %d drafts, exceeds limit %d", i, len(page.Items), limit)
+		}
+		for _, d := range page.Items {
+			if seen[d.EntryID] {
+				t.Errorf("draft %q listed on more than one page", d.EntryID)
+			}
+			seen[d.EntryID] = true
+			out = append(out, d)
+		}
+		if !page.HasMore {
+			return out
+		}
+		if page.NextCursor == "" {
+			t.Fatal("ListDrafts reported HasMore with an empty NextCursor")
+		}
+		q.Cursor = page.NextCursor
+	}
+	t.Fatal("ListDrafts paging did not terminate")
+	return nil
+}
+
+// testDraftsListNewestFirst: ListDrafts lists drafts newest first (updated_at,
+// then entry id, descending), every page boundary — including one inside equal
+// timestamps — neither repeats nor skips a draft, entries without a draft are
+// absent, and an unreadable cursor is sdk.ErrInvalidInput.
+func testDraftsListNewestFirst(t *testing.T, repos cms.Repositories) {
+	requireWorkingCopy(t, repos)
+	ctx := context.Background()
+	at := map[string]time.Duration{"pend-a": 1, "pend-b": 2, "pend-c": 2, "pend-d": 2, "pend-e": 3}
+	for id, d := range at {
+		if _, err := repos.Entries.Create(ctx, newEntry(id, "article", id, id, "", suiteBase)); err != nil {
+			t.Fatalf("Create %s: %v", id, err)
+		}
+		putDraft(t, repos, id, `{"title":"`+id+`"}`, suiteBase.Add(d*time.Minute))
+	}
+	seedEntry(t, repos, "pend-none")
+	want := []string{"pend-e", "pend-d", "pend-c", "pend-b", "pend-a"}
+
+	for _, limit := range []int{1, 2, 3, 10} {
+		got := collectDrafts(t, repos.Drafts, "article", limit)
+		ids := make([]string, len(got))
+		for i, d := range got {
+			ids[i] = d.EntryID
+		}
+		if !slices.Equal(ids, want) {
+			t.Errorf("limit %d: ListDrafts order = %v, want %v", limit, ids, want)
+		}
+	}
+	first, err := repos.Drafts.ListDrafts(ctx, content.DraftQuery{Type: "article", Limit: 10})
+	if err != nil || len(first.Items) != len(want) || first.HasMore || first.NextCursor != "" {
+		t.Fatalf("ListDrafts(limit 10) = %d items, has_more %v, next %q (err %v); want one complete page", len(first.Items), first.HasMore, first.NextCursor, err)
+	}
+	if d := first.Items[0]; d.Snapshot != `{"title":"pend-e"}` || !d.UpdatedAt.Equal(suiteBase.Add(3*time.Minute)) {
+		t.Errorf("ListDrafts[0] = %+v, want pend-e's draft as stored", d)
+	}
+	if _, err := repos.Drafts.ListDrafts(ctx, content.DraftQuery{Type: "article", Cursor: "not a cursor"}); !errors.Is(err, sdk.ErrInvalidInput) {
+		t.Errorf("ListDrafts(unreadable cursor) = %v, want ErrInvalidInput", err)
+	}
+}
+
+// testDraftsListTypeScoped: ListDrafts returns only drafts whose entry is of
+// the asked type; a type without drafts is an empty page.
+func testDraftsListTypeScoped(t *testing.T, repos cms.Repositories) {
+	requireWorkingCopy(t, repos)
+	ctx := context.Background()
+	article := seedEntry(t, repos, "scoped-article")
+	page, err := repos.Entries.Create(ctx, newEntry(ids.MustGenerate(), "page", "scoped-page", "scoped-page", "", suiteBase))
+	if err != nil {
+		t.Fatalf("Create page: %v", err)
+	}
+	putDraft(t, repos, article.ID, "{}", suiteBase.Add(time.Minute))
+	putDraft(t, repos, page.ID, "{}", suiteBase.Add(2*time.Minute))
+
+	for typ, want := range map[string]string{"article": article.ID, "page": page.ID} {
+		got := collectDrafts(t, repos.Drafts, typ, 10)
+		if len(got) != 1 || got[0].EntryID != want {
+			t.Errorf("ListDrafts(%s) = %+v, want only %s", typ, got, want)
+		}
+	}
+	if got := collectDrafts(t, repos.Drafts, "landing", 10); len(got) != 0 {
+		t.Errorf("ListDrafts(landing) = %+v, want none", got)
 	}
 }
 

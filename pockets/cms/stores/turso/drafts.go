@@ -8,6 +8,14 @@ import (
 	tursodb "github.com/gopernicus/gopernicus/integrations/datastores/turso"
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/content"
 	"github.com/gopernicus/gopernicus/sdk"
+	"github.com/gopernicus/gopernicus/sdk/pkg/list"
+)
+
+// draftOrderFields and draftOrder page ListDrafts newest first, entry_id
+// breaking ties.
+var (
+	draftOrderFields = map[string]list.OrderField{"updated_at": {Column: "updated_at"}}
+	draftOrder       = list.NewOrder("updated_at", list.DESC)
 )
 
 // DraftStore implements content.DraftRepository over a libSQL database.
@@ -27,6 +35,10 @@ type draftRow struct {
 	EntryID   string       `db:"entry_id"`
 	Snapshot  string       `db:"snapshot"`
 	UpdatedAt tursodb.Time `db:"updated_at"`
+}
+
+func (r draftRow) toDomain() content.Draft {
+	return content.Draft{EntryID: r.EntryID, Snapshot: r.Snapshot, UpdatedAt: r.UpdatedAt.Time}
 }
 
 // GetDraft returns the entry's draft, or sdk.ErrNotFound.
@@ -82,6 +94,50 @@ func (s *DraftStore) DeleteDraft(ctx context.Context, entryID string, expected t
 		return sdk.ErrNotFound
 	}
 	return err
+}
+
+// GetDrafts returns the drafts of the given entries keyed by entry id, in one
+// query; entries without a draft are left out.
+func (s *DraftStore) GetDrafts(ctx context.Context, entryIDs []string) (map[string]content.Draft, error) {
+	out := map[string]content.Draft{}
+	entryIDs = uniqueIDs(entryIDs)
+	if len(entryIDs) == 0 {
+		return out, nil
+	}
+	q := `SELECT entry_id, snapshot, updated_at FROM entry_drafts WHERE entry_id IN (` + placeholders(len(entryIDs)) + `)`
+	rows, err := s.db.Query(ctx, q, anyArgs(entryIDs)...)
+	if err != nil {
+		return nil, tursodb.MapError(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		row, err := tursodb.ScanStruct[draftRow](rows)
+		if err != nil {
+			return nil, err
+		}
+		out[row.EntryID] = row.toDomain()
+	}
+	return out, tursodb.MapError(rows.Err())
+}
+
+// ListDrafts returns a page of the drafts on entries of q.Type, newest first
+// (updated_at, then entry_id, descending).
+func (s *DraftStore) ListDrafts(ctx context.Context, q content.DraftQuery) (list.Page[content.Draft], error) {
+	lq := tursodb.ListQuery[draftRow]{
+		BaseSQL: `SELECT d.entry_id, d.snapshot, d.updated_at FROM entry_drafts d
+			JOIN entries e ON e.id = d.entry_id WHERE e.type = ?`,
+		Args:         []any{q.Type},
+		OrderFields:  draftOrderFields,
+		DefaultOrder: draftOrder,
+		PK:           "entry_id",
+		OrderValueOf: func(r draftRow, _ string) any { return r.UpdatedAt.Time },
+		PKOf:         func(r draftRow) string { return r.EntryID },
+	}
+	page, err := tursodb.List(ctx, s.db, lq, list.Request{Cursor: q.Cursor, Limit: q.Limit})
+	if err != nil {
+		return list.Page[content.Draft]{}, err
+	}
+	return list.MapPage(page, draftRow.toDomain), nil
 }
 
 // stale reports a conditional write that matched no row: *sdk.StaleError with

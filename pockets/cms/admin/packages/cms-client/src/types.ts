@@ -13,6 +13,13 @@ export type JsonValue =
 
 export type EntryStatus = "draft" | "published";
 
+/**
+ * An entry list's status filter: an entry status, or "pending" for the
+ * entries with a saved working copy, newest draft first (needs
+ * capabilities.working_copy; it takes no q or order).
+ */
+export type EntryListStatus = EntryStatus | "pending";
+
 export interface Option {
   value: string;
   label: string;
@@ -125,6 +132,10 @@ export interface EntrySummary {
   updated_at: string;
   /** As on Entry. */
   url?: string;
+  /** True when the entry has a saved working copy. Absent without capabilities.working_copy. */
+  has_draft?: boolean;
+  /** The working copy's title, set only with has_draft. title stays the live title. */
+  draft_title?: string;
 }
 
 /** The body of POST entries, PUT entries/{id}, PUT singletons and PUT drafts. */

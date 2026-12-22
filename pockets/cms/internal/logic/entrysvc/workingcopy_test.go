@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/content"
 	"github.com/gopernicus/gopernicus/sdk"
+	"github.com/gopernicus/gopernicus/sdk/pkg/list"
 )
 
 // errRevisionDown is what a failing fakeRevisions returns.
@@ -41,6 +43,27 @@ func (f *fakeDrafts) DeleteDraft(_ context.Context, id string, expected time.Tim
 	}
 	delete(f.byEntry, id)
 	return nil
+}
+
+func (f *fakeDrafts) GetDrafts(_ context.Context, ids []string) (map[string]content.Draft, error) {
+	out := map[string]content.Draft{}
+	for _, id := range ids {
+		if d, ok := f.byEntry[id]; ok {
+			out[id] = d
+		}
+	}
+	return out, nil
+}
+
+// ListDrafts lists every draft newest first: type scoping and paging are the
+// store's, proven by storetest.
+func (f *fakeDrafts) ListDrafts(context.Context, content.DraftQuery) (list.Page[content.Draft], error) {
+	var out []content.Draft
+	for _, d := range f.byEntry {
+		out = append(out, d)
+	}
+	slices.SortFunc(out, func(a, b content.Draft) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
+	return list.Items(out), nil
 }
 
 type fakeRevisions struct {
@@ -374,5 +397,85 @@ func TestWorkingCopy_DiscardMissingEntryIsNotFound(t *testing.T) {
 	svc, _, _, _, _ := wcService(t)
 	if err := svc.DiscardDraft(context.Background(), "missing", time.Now()); !errors.Is(err, sdk.ErrNotFound) {
 		t.Errorf("DiscardDraft(missing entry) = %v, want ErrNotFound", err)
+	}
+}
+
+func TestWorkingCopy_ListWithDrafts(t *testing.T) {
+	ctx := context.Background()
+	svc, _, _, _, live := wcService(t)
+	bare, err := svc.Create(ctx, "article", Input{Title: "No draft", Fields: content.Fields{"rating": {Kind: content.KindNumber, Raw: "1"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SaveDraft(ctx, live.ID, Input{Title: "Working title"}, nil, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	page, err := svc.ListWithDrafts(ctx, content.EntryQuery{Type: "article"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := map[string]ListedEntry{}
+	for _, r := range page.Items {
+		rows[r.ID] = r
+	}
+	if r := rows[live.ID]; !r.HasDraft || r.DraftTitle != "Working title" || r.Title != "Live title" {
+		t.Errorf("drafted row = %+v, want the live title and the draft's", r)
+	}
+	if r := rows[bare.ID]; r.HasDraft || r.DraftTitle != "" {
+		t.Errorf("row without a draft = %+v", r)
+	}
+
+	svc.SetWorkingCopy(nil, nil)
+	page, err = svc.ListWithDrafts(ctx, content.EntryQuery{Type: "article"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range page.Items {
+		if r.HasDraft {
+			t.Errorf("row %s has a draft without a working copy", r.ID)
+		}
+	}
+}
+
+func TestWorkingCopy_ListPending(t *testing.T) {
+	ctx := context.Background()
+	svc, repo, drafts, _, live := wcService(t)
+	other, err := svc.Create(ctx, "article", Input{Title: "Other", Fields: content.Fields{"rating": {Kind: content.KindNumber, Raw: "1"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Create(ctx, "article", Input{Title: "Untouched", Fields: content.Fields{"rating": {Kind: content.KindNumber, Raw: "1"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SaveDraft(ctx, live.ID, Input{Title: "Older"}, nil, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	d, err := svc.SaveDraft(ctx, other.ID, Input{Title: "Newer"}, nil, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The fixed clock gives both drafts one token; move the second ahead.
+	stored := drafts.byEntry[other.ID]
+	stored.UpdatedAt = d.UpdatedAt.Add(time.Second)
+	drafts.byEntry[other.ID] = stored
+	drafts.byEntry["gone"] = content.Draft{EntryID: "gone", Snapshot: `{"title":"orphan"}`, UpdatedAt: d.UpdatedAt.Add(time.Hour)}
+
+	page, err := svc.ListPending(ctx, content.DraftQuery{Type: "article"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 2 || page.Items[0].ID != other.ID || page.Items[1].ID != live.ID {
+		t.Fatalf("ListPending = %+v, want the newer draft then the older, without the orphan", page.Items)
+	}
+	if r := page.Items[0]; !r.HasDraft || r.DraftTitle != "Newer" || r.Title != "Other" {
+		t.Errorf("pending row = %+v", r)
+	}
+	if _, ok := repo.entries["gone"]; ok {
+		t.Fatal("fixture: the orphan's entry exists")
+	}
+
+	svc.SetWorkingCopy(nil, nil)
+	if _, err := svc.ListPending(ctx, content.DraftQuery{Type: "article"}); !errors.Is(err, ErrNoWorkingCopy) {
+		t.Errorf("ListPending without a working copy = %v, want ErrNoWorkingCopy", err)
 	}
 }

@@ -103,6 +103,7 @@
   }
   .gp-admin__status--published { border-color: #15803d; color: #166534; background: color-mix(in oklab, #22c55e 12%, var(--gp-surface)); }
   .gp-admin__status--draft { color: var(--gp-text); background: color-mix(in oklab, currentColor 6%, var(--gp-surface)); }
+  .gp-admin__status--pending { border-color: #b45309; color: #92400e; background: color-mix(in oklab, #f59e0b 12%, var(--gp-surface)); }
 
   .gp-admin__new { max-inline-size: 40rem; }
   .gp-admin__title-input { font-size: 1.25rem; font-weight: 600; inline-size: 100%; }

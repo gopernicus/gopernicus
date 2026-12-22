@@ -46,7 +46,12 @@ type entryJSON struct {
 	URL string `json:"url,omitempty"`
 }
 
+// statusPending is the entries list's status for entries with a draft.
+const statusPending = "pending"
+
 // entrySummaryJSON is one row of an entry list. URL is as on entryJSON.
+// HasDraft and DraftTitle are absent without a working copy; DraftTitle is
+// set only on a row with a draft.
 type entrySummaryJSON struct {
 	ID          string     `json:"id"`
 	Type        string     `json:"type"`
@@ -56,6 +61,8 @@ type entrySummaryJSON struct {
 	PublishedAt *time.Time `json:"published_at"`
 	UpdatedAt   time.Time  `json:"updated_at"`
 	URL         string     `json:"url,omitempty"`
+	HasDraft    *bool      `json:"has_draft,omitempty"`
+	DraftTitle  *string    `json:"draft_title,omitempty"`
 }
 
 // entryInput is an entry write. PUT replaces the whole entry: an omitted field
@@ -78,8 +85,10 @@ type entryInput struct {
 }
 
 // listEntries answers GET entries?type=&status=&q=&order=&limit=&cursor=. q
-// matches the title (a case-insensitive literal substring), which is how the
-// admin finds an entry to relate or link to.
+// matches the live title only (a case-insensitive literal substring), never a
+// pending draft's, which is how the admin finds an entry to relate or link
+// to. status=pending lists the entries with a draft, newest draft first; it
+// needs a working copy and takes no q or order.
 func (h *handlers) listEntries(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	ct, ok := h.registry.Type(q.Get("type"))
@@ -87,9 +96,16 @@ func (h *handlers) listEntries(w http.ResponseWriter, r *http.Request) {
 		web.RespondJSONError(w, web.ErrBadRequest("type must name a registered content type"))
 		return
 	}
-	status := content.Status(q.Get("status"))
-	if status != "" && status != content.StatusDraft && status != content.StatusPublished {
-		web.RespondJSONError(w, web.ErrBadRequest("status must be draft or published"))
+	status := q.Get("status")
+	switch {
+	case status == statusPending && !h.entries.HasWorkingCopy():
+		web.RespondJSONError(w, web.ErrBadRequest("status pending needs a working copy"))
+		return
+	case status == statusPending && (q.Get("q") != "" || q.Get("order") != ""):
+		web.RespondJSONError(w, web.ErrBadRequest("status pending takes no q or order"))
+		return
+	case status != "" && status != statusPending && status != string(content.StatusDraft) && status != string(content.StatusPublished):
+		web.RespondJSONError(w, web.ErrBadRequest("status must be draft, published or pending"))
 		return
 	}
 	order, err := list.ParseOrder(content.OrderFields, q.Get("order"), content.DefaultOrder)
@@ -104,18 +120,31 @@ func (h *handlers) listEntries(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	page, err := h.entries.List(r.Context(), content.EntryQuery{Type: ct.Slug, Status: status, Request: list.Request{
-		Cursor: q.Get("cursor"),
-		Limit:  limit,
-		Order:  order,
-		Search: q.Get("q"),
-	}})
+	var page list.Page[entrysvc.ListedEntry]
+	if status == statusPending {
+		page, err = h.entries.ListPending(r.Context(), content.DraftQuery{Type: ct.Slug, Cursor: q.Get("cursor"), Limit: limit})
+	} else {
+		page, err = h.entries.ListWithDrafts(r.Context(), content.EntryQuery{Type: ct.Slug, Status: content.Status(status), Request: list.Request{
+			Cursor: q.Get("cursor"),
+			Limit:  limit,
+			Order:  order,
+			Search: q.Get("q"),
+		}})
+	}
 	if err != nil {
 		respondError(w, err)
 		return
 	}
-	_ = web.RespondJSONOK(w, list.MapPage(page, func(e content.Entry) entrySummaryJSON {
-		return entrySummaryJSON{ID: e.ID, Type: e.Type, Slug: e.Slug, Title: e.Title, Status: string(e.Status), PublishedAt: e.PublishedAt, UpdatedAt: e.UpdatedAt, URL: h.publicURL(ct, e)}
+	withDrafts := h.entries.HasWorkingCopy()
+	_ = web.RespondJSONOK(w, list.MapPage(page, func(e entrysvc.ListedEntry) entrySummaryJSON {
+		row := entrySummaryJSON{ID: e.ID, Type: e.Type, Slug: e.Slug, Title: e.Title, Status: string(e.Status), PublishedAt: e.PublishedAt, UpdatedAt: e.UpdatedAt, URL: h.publicURL(ct, e.Entry)}
+		if withDrafts {
+			row.HasDraft = &e.HasDraft
+			if e.HasDraft {
+				row.DraftTitle = &e.DraftTitle
+			}
+		}
+		return row
 	}))
 }
 
