@@ -69,24 +69,44 @@ func TestSlugs_DerivedSlugMovesToAFreeSuffix(t *testing.T) {
 	}
 }
 
-func TestSlugs_UnsluggableTitle(t *testing.T) {
+func TestSlugs_UnicodeTitles(t *testing.T) {
 	ctx := context.Background()
 	svc := slugService(t, newFakeRepo())
-	// The domain refuses a title with no Latin letter or digit on the title
-	// field, so Create never derives the empty slug.
-	for _, title := range []string{"日本語", "Привет", "🎉"} {
+	for _, tc := range []struct{ typ, title, want string }{
+		{"post", "日本語", "post"},
+		{"page", "Привет", "page"},
+		{"post", "العربية", "post-2"},
+		{"post", "١٢٣", "post-3"},
+		{"post", "日本語 Update 2", "update-2"},
+	} {
+		t.Run(tc.title, func(t *testing.T) {
+			e, err := svc.Create(ctx, tc.typ, Input{Title: tc.title})
+			if err != nil || e.Title != tc.title || e.Slug != tc.want {
+				t.Fatalf("create %q: title=%q slug=%q err=%v, want slug %q", tc.title, e.Title, e.Slug, err, tc.want)
+			}
+			if saved, err := svc.GetBySlug(ctx, tc.typ, tc.want); err != nil || saved.Title != tc.title || saved.ID != e.ID {
+				t.Errorf("lookup %q: id=%q title=%q err=%v", tc.want, saved.ID, saved.Title, err)
+			}
+		})
+	}
+
+	e, err := svc.Create(ctx, "post", Input{Title: "Keep my URL"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err := svc.Edit(ctx, e.ID, Input{Title: "  次の記事  "})
+	if err != nil || updated.Title != "次の記事" || updated.Slug != e.Slug {
+		t.Errorf("edit: title=%q slug=%q err=%v, want 次の記事 and keep-my-url", updated.Title, updated.Slug, err)
+	}
+}
+
+func TestSlugs_TitlesWithoutLettersOrDigitsAreRefused(t *testing.T) {
+	ctx := context.Background()
+	svc := slugService(t, newFakeRepo())
+	for _, title := range []string{"", " \t", "🎉", "—?!", "\u0301"} {
 		var ve *sdk.ValidationError
 		if _, err := svc.Create(ctx, "post", Input{Title: title}); !errors.As(err, &ve) || ve.Violations[0].Field != "title" {
 			t.Errorf("create %q: err=%v, want a title refusal", title, err)
-		}
-	}
-	// Should an empty slug reach insert anyway, it derives from the type
-	// slug through the same probe.
-	for _, tc := range []struct{ typ, want string }{{"post", "post"}, {"page", "page"}, {"post", "post-2"}} {
-		ct, _ := svc.registry.Type(tc.typ)
-		e, err := svc.insert(ctx, ct, content.Entry{ID: tc.want, Type: tc.typ}, false)
-		if err != nil || e.Slug != tc.want {
-			t.Errorf("insert %s with an empty slug: slug=%q err=%v, want %q", tc.typ, e.Slug, err, tc.want)
 		}
 	}
 }

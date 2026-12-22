@@ -99,7 +99,7 @@ export function EntryEditor({ type, id }: { type: string; id: string }) {
   /** The state line when the preview opened; the status region is inert behind the dialog. */
   const previewFrom = useRef<string | null>(null);
   /** The slug the server moved this just-created entry to, said by the slug field until it changes. */
-  const [movedSlug] = useState(() => (createdSlug?.id === id ? createdSlug.slug : ""));
+  const [assignedSlug] = useState(() => (createdSlug?.id === id ? createdSlug : null));
   useEffect(() => {
     if (createdSlug) setCreatedSlug(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -614,7 +614,9 @@ export function EntryEditor({ type, id }: { type: string; id: string }) {
             <SpineInput name="title" label="Title" required error={spine.title} value={form.title} onChange={(v) => set("title", v)} large />
             <SpineInput name="slug" label="Slug" error={spine.slug} value={form.slug} onChange={(v) => set("slug", v)}
               help="Part of the entry's public URL. Changing it moves the page to a new URL, and the old one stops working."
-              note={movedSlug && form.slug === movedSlug ? <>Saved as <code>{movedSlug}</code>: another entry or a site route already uses the title's slug.</> : undefined} />
+              note={assignedSlug && form.slug === assignedSlug.slug ? <>Saved as <code>{assignedSlug.slug}</code>: {assignedSlug.usedTypeSlug
+                ? "the title does not produce an ASCII slug, so the content type was used."
+                : "another entry or a site route already uses the title's slug."}</> : undefined} />
             <FieldEditor field={bodyField} value={form.body} onChange={(v) => set("body", v)} idPrefix="gp-entry" error={spine.body} />
             <SpineInput name="excerpt" label="Excerpt" multiline error={spine.excerpt} value={form.excerpt} onChange={(v) => set("excerpt", v)}
               help="A short summary for lists and search results." />

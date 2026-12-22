@@ -1,6 +1,9 @@
 package content
 
 import (
+	"strings"
+	"unicode"
+
 	"github.com/gopernicus/gopernicus/sdk"
 )
 
@@ -18,12 +21,12 @@ func (s Status) Valid() bool {
 }
 
 // validate enforces the spine invariants shared by every entry, independent of
-// persistence: a non-empty, sluggable title and a valid status.
+// persistence: a title with a letter or digit in any script and a valid status.
 func validate(title string, status Status) error {
 	if title == "" {
 		return sdk.Refuse("title", sdk.CodeRequired, "is required")
 	}
-	if sdk.Slugify(title) == "" {
+	if strings.IndexFunc(title, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) < 0 {
 		return sdk.Refuse("title", sdk.CodeInvalidFormat, "must contain at least one letter or digit")
 	}
 	if !status.Valid() {

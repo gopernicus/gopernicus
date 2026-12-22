@@ -203,19 +203,19 @@ func TestRegister_ReservedRootSlugs(t *testing.T) {
 	}
 }
 
-// TestRegister_UnsluggableTitles: a title with no Latin letter or digit is
+// TestRegister_SymbolOnlyTitles: a title with no letter or digit is
 // refused on the title field, in every type, and takes no slug.
-func TestRegister_UnsluggableTitles(t *testing.T) {
+func TestRegister_SymbolOnlyTitles(t *testing.T) {
 	h := slugSite(t)
 	for _, typ := range []string{"post", "page"} {
-		code, out := createEntry(t, h, `{"type":"`+typ+`","title":"日本語","status":"published"}`)
+		code, out := createEntry(t, h, `{"type":"`+typ+`","title":"🎉","status":"published"}`)
 		fields, _ := out["fields"].([]any)
 		var first map[string]any
 		if len(fields) > 0 {
 			first, _ = fields[0].(map[string]any)
 		}
 		if code != http.StatusBadRequest || first["field"] != "title" {
-			t.Errorf("create %s 日本語 = %d %v, want 400 on title", typ, code, out)
+			t.Errorf("create %s 🎉 = %d %v, want 400 on title", typ, code, out)
 		}
 	}
 }

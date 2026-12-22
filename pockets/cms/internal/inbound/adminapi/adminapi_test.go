@@ -589,6 +589,23 @@ func TestEntrySlug(t *testing.T) {
 	}
 }
 
+func TestEntryUnicodeTitle(t *testing.T) {
+	h := newAPI(t)
+	var e entryJSON
+	if code := call(t, h, "POST", Prefix+"/entries", `{"type":"landing","title":"العربية"}`, &e); code != http.StatusCreated || e.Title != "العربية" || e.Slug != "landing" {
+		t.Fatalf("create: %d title=%q slug=%q", code, e.Title, e.Slug)
+	}
+	path := Prefix + "/entries/" + e.ID
+	var edited entryJSON
+	if code := call(t, h, "PUT", path, `{"title":"日本語"}`, &edited); code != http.StatusOK || edited.Title != "日本語" || edited.Slug != e.Slug {
+		t.Fatalf("edit: %d title=%q slug=%q", code, edited.Title, edited.Slug)
+	}
+	var saved entryJSON
+	if code := call(t, h, "GET", path, "", &saved); code != http.StatusOK || saved.Title != edited.Title || saved.Slug != e.Slug {
+		t.Fatalf("reload: %d title=%q slug=%q", code, saved.Title, saved.Slug)
+	}
+}
+
 // hasFieldCode reports whether an error body refuses field with code.
 func hasFieldCode(body map[string]any, field, code string) bool {
 	fields, _ := body["fields"].([]any)

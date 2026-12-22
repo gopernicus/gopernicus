@@ -33,8 +33,9 @@ export function NewEntry({ type }: { type: string }) {
     setSessionEnded(false);
     try {
       const e = await client.entries.create({ type, title: title.trim(), status: "draft" });
-      // The title's slug was taken or reserved: the editor says where it went.
-      setCreatedSlug(e.slug !== titleSlug(title) ? { id: e.id, slug: e.slug } : null);
+      // The editor explains when the server used a fallback or moved a slug.
+      const guessed = titleSlug(title);
+      setCreatedSlug(e.slug !== guessed ? { id: e.id, slug: e.slug, usedTypeSlug: guessed === "" } : null);
       navigate(routePath({ name: "edit", type, id: e.id }), { replace: true, force: true });
     } catch (err) {
       setBusy(false);
