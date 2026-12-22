@@ -151,31 +151,51 @@ func (r refDrafts) ListDrafts(_ context.Context, q content.DraftQuery) (list.Pag
 		}
 	}
 	r.mu.RLock()
-	var items []content.Draft
+	var all []content.Draft
 	for id, d := range r.drafts {
-		if e, ok := r.entries[id]; !ok || e.Type != q.Type {
-			continue
+		if e, ok := r.entries[id]; ok && e.Type == q.Type {
+			all = append(all, d)
 		}
-		// Strictly after the cursor in (updated_at, entry_id) descending order.
-		if cur != nil && (d.UpdatedAt.After(cv) || d.UpdatedAt.Equal(cv) && d.EntryID >= cur.PK) {
-			continue
-		}
-		items = append(items, d)
 	}
 	r.mu.RUnlock()
-	sort.Slice(items, func(i, j int) bool {
-		if !items[i].UpdatedAt.Equal(items[j].UpdatedAt) {
-			return items[i].UpdatedAt.After(items[j].UpdatedAt)
+	sort.Slice(all, func(i, j int) bool {
+		if !all[i].UpdatedAt.Equal(all[j].UpdatedAt) {
+			return all[i].UpdatedAt.After(all[j].UpdatedAt)
 		}
-		return items[i].EntryID > items[j].EntryID
+		return all[i].EntryID > all[j].EntryID
 	})
-	limit := req.NormalizedLimit(list.Limits{})
-	if len(items) > limit+1 {
-		items = items[:limit+1]
+	// after reports d strictly after the cursor in (updated_at, entry_id) descending order.
+	after := func(d content.Draft) bool {
+		return cur == nil || d.UpdatedAt.Before(cv) || d.UpdatedAt.Equal(cv) && d.EntryID < cur.PK
 	}
-	return list.TrimPage(items, limit, func(d content.Draft) (string, error) {
+	var forward, before []content.Draft
+	for _, d := range all {
+		if after(d) {
+			forward = append(forward, d)
+		} else {
+			before = append(before, d)
+		}
+	}
+	limit := req.NormalizedLimit(list.Limits{})
+	if len(forward) > limit+1 {
+		forward = forward[:limit+1]
+	}
+	encode := func(d content.Draft) (string, error) {
 		return list.EncodeCursor(draftOrderField, d.UpdatedAt, d.EntryID)
-	})
+	}
+	pg, err := list.TrimPage(forward, limit, encode)
+	if err != nil {
+		return list.Page[content.Draft]{}, err
+	}
+	if cur != nil {
+		if len(before) > limit+1 {
+			before = before[len(before)-limit-1:]
+		}
+		if err := list.MarkPrevPage(&pg, before, limit, encode); err != nil {
+			return list.Page[content.Draft]{}, err
+		}
+	}
+	return pg, nil
 }
 
 type refRevisions struct{ *reference }

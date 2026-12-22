@@ -81,6 +81,12 @@ query calls `uuidv7()` at runtime. A host that already applied the previous
 files re-exports them against a fresh database: the edited files' checksums
 changed.
 
+## Pending drafts
+
+`ListDrafts` (the admin's Pending changes list) sorts `entry_drafts` without an
+index. If draft counts grow, add `entry_drafts (updated_at DESC, entry_id)` in a
+new host migration.
+
 ## Retention and erasure
 
 Inquiries hold a third party's name, email and message, and nothing in the pocket

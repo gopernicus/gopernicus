@@ -4,6 +4,12 @@ The CMS pocket's **libSQL / SQLite** store adapter, the dialect sibling of
 `pockets/cms/stores/pgx`. See that README for the shared structure; this file
 carries the turso-specific upgrade steps.
 
+## Pending drafts
+
+`ListDrafts` (the admin's Pending changes list) sorts `entry_drafts` without an
+index. If draft counts grow, add `entry_drafts (updated_at DESC, entry_id)` in a
+new host migration.
+
 ## Converting categories to tags
 
 The cms pocket keeps tags only (admin contract 0.5). Category rows and their entry

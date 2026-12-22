@@ -347,6 +347,10 @@ test("pending changes: marked rows, the working title, and the Pending changes f
   await expect(rows.first()).toContainText("Pending changes");
   const freshRow = rows.filter({ has: page.getByRole("link", { name: workingTitle, exact: true }) });
   await expect(freshRow).toContainText("Pending changes");
+  // Drafted rows show when the draft was saved, newest first.
+  const times = await rows.locator("time").evaluateAll((els) => els.slice(0, 2).map((el) => Date.parse(el.getAttribute("datetime")!)));
+  expect(times[0]).toBeGreaterThanOrEqual(times[1]!);
+  await expect(rows.first().getByRole("cell").nth(1)).toContainText("Draft saved");
   await expectAxeClean(page);
 
   // The pending list pages like every list.
@@ -355,7 +359,7 @@ test("pending changes: marked rows, the working title, and the Pending changes f
   expect(paged.items[0].id).toBe(live.id);
   expect(paged.has_more).toBe(true);
   const next = await (await page.request.get(`${API}/entries?type=article&status=pending&limit=1&cursor=${encodeURIComponent(paged.next_cursor)}`)).json();
-  expect(next.items[0].id).not.toBe(live.id);
+  expect(next.items[0].id).toBe(fresh.id);
 
   // Publishing takes the entry off the filter.
   await rows.first().getByRole("rowheader").getByRole("link").click();
@@ -365,6 +369,21 @@ test("pending changes: marked rows, the working title, and the Pending changes f
   await expect(page.getByLabel("Status")).toHaveValue("pending");
   await expect(freshRow).toHaveCount(1);
   await expect(rows.filter({ hasText: liveTitle })).toHaveCount(0);
+
+  // Leaving Pending changes brings search and order back, cleared.
+  await page.getByLabel("Status").selectOption("");
+  await expect(page.getByLabel("Search titles")).toHaveValue("");
+  await expect(page.getByLabel("Order")).toBeVisible();
+  await expectNoCspViolations(page);
+});
+
+test("pending changes: an empty filter says so", async ({ page }) => {
+  // Other runs share the database and leave drafts, so the answer is fixed here.
+  await page.route((u) => u.pathname === `${API}/entries` && u.searchParams.get("status") === "pending",
+    (route) => route.fulfill({ json: { items: [] } }));
+  await open(page, "/content/page?status=pending");
+  await expect(heading(page, "Pages")).toBeVisible();
+  await expect(page.getByText("No pages have pending changes.")).toBeVisible();
   await expectNoCspViolations(page);
 });
 

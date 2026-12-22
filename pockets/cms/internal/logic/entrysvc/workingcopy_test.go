@@ -479,3 +479,55 @@ func TestWorkingCopy_ListPending(t *testing.T) {
 		t.Errorf("ListPending without a working copy = %v, want ErrNoWorkingCopy", err)
 	}
 }
+
+func TestWorkingCopy_ListsSurviveAnUnreadableDraft(t *testing.T) {
+	ctx := context.Background()
+	svc, _, drafts, _, live := wcService(t)
+	at := time.Date(2026, 6, 22, 13, 0, 0, 0, time.UTC)
+	drafts.byEntry[live.ID] = content.Draft{EntryID: live.ID, Snapshot: "{not json", UpdatedAt: at}
+
+	page, err := svc.ListWithDrafts(ctx, content.EntryQuery{Type: "article"})
+	if err != nil {
+		t.Fatalf("ListWithDrafts with a corrupt draft: %v", err)
+	}
+	if len(page.Items) != 1 || !page.Items[0].HasDraft || page.Items[0].DraftTitle != "" || !page.Items[0].DraftUpdatedAt.Equal(at) {
+		t.Errorf("ListWithDrafts = %+v, want the row with a draft and no draft title", page.Items)
+	}
+	pending, err := svc.ListPending(ctx, content.DraftQuery{Type: "article"})
+	if err != nil {
+		t.Fatalf("ListPending with a corrupt draft: %v", err)
+	}
+	if len(pending.Items) != 1 || !pending.Items[0].HasDraft || pending.Items[0].DraftTitle != "" {
+		t.Errorf("ListPending = %+v, want the row with no draft title", pending.Items)
+	}
+}
+
+// pagedDrafts answers ListDrafts with a fixed page.
+type pagedDrafts struct {
+	*fakeDrafts
+	page list.Page[content.Draft]
+}
+
+func (p pagedDrafts) ListDrafts(context.Context, content.DraftQuery) (list.Page[content.Draft], error) {
+	return p.page, nil
+}
+
+func TestWorkingCopy_ListPendingKeepsPagingWhenEveryRowIsSkipped(t *testing.T) {
+	ctx := context.Background()
+	svc := NewService(newFakeRepo(), testRegistry(t), sdk.IDGenerator{}, fixedClock())
+	svc.SetWorkingCopy(pagedDrafts{
+		fakeDrafts: &fakeDrafts{byEntry: map[string]content.Draft{}},
+		page: list.Page[content.Draft]{
+			Items:      []content.Draft{{EntryID: "gone", Snapshot: "{}"}},
+			HasMore:    true,
+			NextCursor: "next",
+		},
+	}, &fakeRevisions{})
+	page, err := svc.ListPending(ctx, content.DraftQuery{Type: "article"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 0 || page.Items == nil || !page.HasMore || page.NextCursor != "next" {
+		t.Errorf("ListPending = %+v, want an empty page that still pages on", page)
+	}
+}

@@ -136,6 +136,8 @@ export interface EntrySummary {
   has_draft?: boolean;
   /** The working copy's title, set only with has_draft. title stays the live title. */
   draft_title?: string;
+  /** When the working copy was last saved, set only with has_draft. */
+  draft_updated_at?: string;
 }
 
 /** The body of POST entries, PUT entries/{id}, PUT singletons and PUT drafts. */

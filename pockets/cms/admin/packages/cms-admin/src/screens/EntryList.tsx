@@ -52,7 +52,7 @@ export function EntryList({ type }: { type: string }) {
   const filtered = useRef(false);
   // Bumped by every fresh load, so a "Load more" answer for older filters is dropped.
   const generation = useRef(0);
-  const ids = { q: useId(), status: useId(), order: useId() };
+  const ids = { q: useId(), qHint: useId(), status: useId(), order: useId() };
   // The notice the previous screen left ("Deleted …") shows once, also when
   // it arrives after this screen (a final save that failed on the way out).
   const [shownNotice, setShownNotice] = useState(notice);
@@ -128,7 +128,9 @@ export function EntryList({ type }: { type: string }) {
           {!pending && (
             <div className="gp-field">
               <label htmlFor={ids.q}>Search titles</label>
+              {workingCopy && <p id={ids.qHint} className="gp-help">Matches the live title, not pending changes.</p>}
               <input id={ids.q} type="search" className="gp-input" value={q} autoComplete="off" spellCheck={false}
+                aria-describedby={workingCopy ? ids.qHint : undefined}
                 onChange={(e) => changed(setQ)(e.target.value)} />
             </div>
           )}
@@ -164,9 +166,13 @@ export function EntryList({ type }: { type: string }) {
                 <th scope="row"><a href={href(routePath({ name: "edit", type, id: it.id }))}>{rowTitle(it)}</a></th>
                 <td>
                   <span className={`gp-admin__status gp-admin__status--${it.status}`}>{statusLabel(it.status)}</span>
-                  {it.has_draft && <> <span className="gp-admin__status gp-admin__status--pending">Pending changes</span></>}
+                  {it.has_draft && <><span className="gp-visually-hidden">, </span> <span className="gp-admin__status gp-admin__status--pending">Pending changes</span></>}
                 </td>
-                <td><time dateTime={it.updated_at}>{formatDateTime(it.updated_at)}</time></td>
+                <td>
+                  {it.has_draft && it.draft_updated_at
+                    ? <><span className="gp-visually-hidden">Draft saved </span><time dateTime={it.draft_updated_at}>{formatDateTime(it.draft_updated_at)}</time></>
+                    : <time dateTime={it.updated_at}>{formatDateTime(it.updated_at)}</time>}
+                </td>
                 <td>
                   {it.status === "published" && it.url && (
                     <a href={it.url} target="_blank" rel="noopener">

@@ -387,10 +387,11 @@ func TestPendingChanges(t *testing.T) {
 	}
 
 	type row struct {
-		ID         string  `json:"id"`
-		Title      string  `json:"title"`
-		HasDraft   *bool   `json:"has_draft"`
-		DraftTitle *string `json:"draft_title"`
+		ID         string     `json:"id"`
+		Title      string     `json:"title"`
+		HasDraft   *bool      `json:"has_draft"`
+		DraftTitle *string    `json:"draft_title"`
+		DraftAt    *time.Time `json:"draft_updated_at"`
 	}
 	var page struct {
 		Items []row `json:"items"`
@@ -401,12 +402,12 @@ func TestPendingChanges(t *testing.T) {
 	for _, r := range page.Items {
 		switch r.ID {
 		case published.ID:
-			if r.Title != "Live title" || r.HasDraft == nil || !*r.HasDraft || r.DraftTitle == nil || *r.DraftTitle != "Edited title" {
+			if r.Title != "Live title" || r.HasDraft == nil || !*r.HasDraft || r.DraftTitle == nil || *r.DraftTitle != "Edited title" || r.DraftAt == nil || !r.DraftAt.Equal(older.UpdatedAt) {
 				t.Errorf("drafted row = %+v", r)
 			}
 		case plain.ID:
-			if r.HasDraft == nil || *r.HasDraft || r.DraftTitle != nil {
-				t.Errorf("row without a draft = %+v, want has_draft false and no draft_title", r)
+			if r.HasDraft == nil || *r.HasDraft || r.DraftTitle != nil || r.DraftAt != nil {
+				t.Errorf("row without a draft = %+v, want has_draft false and no draft_title or draft_updated_at", r)
 			}
 		}
 	}

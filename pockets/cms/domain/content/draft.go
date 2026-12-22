@@ -66,8 +66,8 @@ type DraftRepository interface {
 	// ListDrafts returns a cursor-paginated page of the drafts whose entry is
 	// of type q.Type, newest first: UpdatedAt, then EntryID, descending, so a
 	// page boundary inside equal timestamps neither repeats nor skips a draft.
-	// A cursor from another list starts at the first page; an unreadable one
-	// is sdk.ErrInvalidInput.
+	// A cursor from another order field starts at the first page; an
+	// unreadable one is sdk.ErrInvalidInput.
 	ListDrafts(ctx context.Context, q DraftQuery) (list.Page[Draft], error)
 }
 

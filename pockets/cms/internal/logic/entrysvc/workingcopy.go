@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/content"
@@ -47,11 +48,13 @@ type snapshotValue struct {
 }
 
 // ListedEntry is one row of an entry list. With a working copy wired, HasDraft
-// reports a pending draft and DraftTitle is that draft's title.
+// reports a pending draft, DraftTitle is that draft's title (empty when its
+// snapshot is unreadable) and DraftUpdatedAt its token.
 type ListedEntry struct {
 	content.Entry
-	HasDraft   bool
-	DraftTitle string
+	HasDraft       bool
+	DraftTitle     string
+	DraftUpdatedAt time.Time
 }
 
 // SetWorkingCopy wires the optional draft and revision stores. Either nil
@@ -169,14 +172,13 @@ func (s *Service) ListWithDrafts(ctx context.Context, q content.EntryQuery) (lis
 			return list.Page[ListedEntry]{}, err
 		}
 	}
-	return list.MapPageErr(page, func(e content.Entry) (ListedEntry, error) {
+	return list.MapPage(page, func(e content.Entry) ListedEntry {
 		d, ok := drafts[e.ID]
 		if !ok {
-			return ListedEntry{Entry: e}, nil
+			return ListedEntry{Entry: e}
 		}
-		title, err := draftTitle(d)
-		return ListedEntry{Entry: e, HasDraft: true, DraftTitle: title}, err
-	})
+		return s.listed(ctx, e, d)
+	}), nil
 }
 
 // ListPending returns a page of the entries of q.Type that have a draft,
@@ -208,11 +210,7 @@ func (s *Service) ListPending(ctx context.Context, q content.DraftQuery) (list.P
 		if !ok {
 			continue
 		}
-		title, err := draftTitle(d)
-		if err != nil {
-			return list.Page[ListedEntry]{}, err
-		}
-		out.Items = append(out.Items, ListedEntry{Entry: e, HasDraft: true, DraftTitle: title})
+		out.Items = append(out.Items, s.listed(ctx, e, d))
 	}
 	return out, nil
 }
@@ -315,6 +313,16 @@ func (s *Service) appendRevision(ctx context.Context, e content.Entry, termIDs [
 	}
 	_, err = s.revisions.AppendRevision(ctx, content.Revision{ID: id, EntryID: e.ID, Snapshot: string(raw), CreatedAt: s.clock().UTC()})
 	return err
+}
+
+// listed is e's list row with its draft d. An unreadable snapshot is logged
+// and lists without a draft title, so one bad draft never fails a page.
+func (s *Service) listed(ctx context.Context, e content.Entry, d content.Draft) ListedEntry {
+	title, err := draftTitle(d)
+	if err != nil {
+		slog.Default().ErrorContext(ctx, "entrysvc: draft title unreadable", "entry_id", d.EntryID, "error", err)
+	}
+	return ListedEntry{Entry: e, HasDraft: true, DraftTitle: title, DraftUpdatedAt: d.UpdatedAt}
 }
 
 // draftTitle reads only the title from a stored draft's snapshot.

@@ -50,8 +50,8 @@ type entryJSON struct {
 const statusPending = "pending"
 
 // entrySummaryJSON is one row of an entry list. URL is as on entryJSON.
-// HasDraft and DraftTitle are absent without a working copy; DraftTitle is
-// set only on a row with a draft.
+// HasDraft is absent without a working copy; DraftTitle and DraftUpdatedAt
+// are set only on a row with a draft.
 type entrySummaryJSON struct {
 	ID          string     `json:"id"`
 	Type        string     `json:"type"`
@@ -63,6 +63,8 @@ type entrySummaryJSON struct {
 	URL         string     `json:"url,omitempty"`
 	HasDraft    *bool      `json:"has_draft,omitempty"`
 	DraftTitle  *string    `json:"draft_title,omitempty"`
+	// DraftUpdatedAt is when the draft was last saved.
+	DraftUpdatedAt *time.Time `json:"draft_updated_at,omitempty"`
 }
 
 // entryInput is an entry write. PUT replaces the whole entry: an omitted field
@@ -141,7 +143,7 @@ func (h *handlers) listEntries(w http.ResponseWriter, r *http.Request) {
 		if withDrafts {
 			row.HasDraft = &e.HasDraft
 			if e.HasDraft {
-				row.DraftTitle = &e.DraftTitle
+				row.DraftTitle, row.DraftUpdatedAt = &e.DraftTitle, &e.DraftUpdatedAt
 			}
 		}
 		return row

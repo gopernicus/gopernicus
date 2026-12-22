@@ -367,6 +367,14 @@ func testDraftsListNewestFirst(t *testing.T, repos cms.Repositories) {
 	if d := first.Items[0]; d.Snapshot != `{"title":"pend-e"}` || !d.UpdatedAt.Equal(suiteBase.Add(3*time.Minute)) {
 		t.Errorf("ListDrafts[0] = %+v, want pend-e's draft as stored", d)
 	}
+	p1, err := repos.Drafts.ListDrafts(ctx, content.DraftQuery{Type: "article", Limit: 2})
+	if err != nil || p1.HasPrev {
+		t.Fatalf("ListDrafts(first page) has_prev %v (err %v), want false", p1.HasPrev, err)
+	}
+	p2, err := repos.Drafts.ListDrafts(ctx, content.DraftQuery{Type: "article", Limit: 2, Cursor: p1.NextCursor})
+	if err != nil || !p2.HasPrev {
+		t.Errorf("ListDrafts(second page) has_prev %v (err %v), want true", p2.HasPrev, err)
+	}
 	if _, err := repos.Drafts.ListDrafts(ctx, content.DraftQuery{Type: "article", Cursor: "not a cursor"}); !errors.Is(err, sdk.ErrInvalidInput) {
 		t.Errorf("ListDrafts(unreadable cursor) = %v, want ErrInvalidInput", err)
 	}
@@ -459,8 +467,8 @@ func testRevisionsAppendAndList(t *testing.T, repos cms.Repositories) {
 	}
 }
 
-// testWorkingCopyCascades: deleting an entry deletes its draft and revisions,
-// and nobody else's.
+// testWorkingCopyCascades: deleting an entry deletes its draft (GetDraft,
+// GetDrafts and ListDrafts no longer see it) and revisions, and nobody else's.
 func testWorkingCopyCascades(t *testing.T, repos cms.Repositories) {
 	requireWorkingCopy(t, repos)
 	ctx := context.Background()
@@ -478,6 +486,12 @@ func testWorkingCopyCascades(t *testing.T, repos cms.Repositories) {
 	}
 	if _, err := repos.Drafts.GetDraft(ctx, gone.ID); !errors.Is(err, sdk.ErrNotFound) {
 		t.Errorf("draft survived its entry's delete (err %v)", err)
+	}
+	if got, err := repos.Drafts.GetDrafts(ctx, []string{gone.ID, kept.ID}); err != nil || len(got) != 1 || got[kept.ID].EntryID != kept.ID {
+		t.Errorf("GetDrafts after the delete = %+v (err %v), want only the kept entry's draft", got, err)
+	}
+	if listed := collectDrafts(t, repos.Drafts, "article", 10); len(listed) != 1 || listed[0].EntryID != kept.ID {
+		t.Errorf("ListDrafts after the delete = %+v, want only the kept entry's draft", listed)
 	}
 	if revs, err := repos.Revisions.ListRevisions(ctx, gone.ID, 0); err != nil || len(revs) != 0 {
 		t.Errorf("revisions survived their entry's delete: %v (err %v)", revs, err)
