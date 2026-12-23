@@ -2,7 +2,7 @@
 // editor registry, and one status region for announcements.
 
 import { createContext, useCallback, useContext, useMemo, useRef, type ComponentType, type ReactNode } from "react";
-import type { Asset, Entry, EntryListQuery, EntrySummary, Field, Items, JsonValue, Page, Schema } from "@gopernicus/cms-client";
+import type { Asset, Entry, EntryListQuery, EntrySummary, Field, JsonValue, MediaListQuery, Page, Schema } from "@gopernicus/cms-client";
 import type { FieldErrors } from "./fieldErrors.ts";
 
 /** The slice of @gopernicus/cms-client the kit's pickers call. A Client satisfies it. */
@@ -12,7 +12,8 @@ export interface KitClient {
     get(id: string): Promise<Entry>;
   };
   media: {
-    list(): Promise<Items<Asset>>;
+    /** A page of assets, newest first. */
+    list(query?: MediaListQuery): Promise<Page<Asset>>;
     get(id: string): Promise<Asset>;
     upload(file: Blob, filename?: string): Promise<Asset>;
     /** Optional: without it the media picker offers no alt text for uploads. */

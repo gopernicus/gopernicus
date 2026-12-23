@@ -307,14 +307,15 @@ func (h *EntryHandlers) fieldInputs(ctx context.Context, ct content.ContentType,
 	return out
 }
 
-// assetOptions lists media assets as select options, marking selected.
+// assetOptions lists media assets as select options, marking selected: one
+// page of list.MaxLimit, newest first, as the library shows.
 func (h *EntryHandlers) assetOptions(ctx context.Context, selected string) []SelectOption {
-	assets, err := h.media.ListAssets(ctx)
+	page, err := h.media.ListAssets(ctx, libraryQuery)
 	if err != nil {
 		return nil
 	}
-	out := make([]SelectOption, 0, len(assets))
-	for _, a := range assets {
+	out := make([]SelectOption, 0, len(page.Items))
+	for _, a := range page.Items {
 		out = append(out, SelectOption{Value: a.ID, Label: a.Filename, Selected: a.ID == selected})
 	}
 	return out

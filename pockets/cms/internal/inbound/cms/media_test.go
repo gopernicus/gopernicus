@@ -16,6 +16,7 @@ import (
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/media"
 	"github.com/gopernicus/gopernicus/pockets/cms/internal/logic/mediasvc"
 	"github.com/gopernicus/gopernicus/sdk"
+	"github.com/gopernicus/gopernicus/sdk/pkg/list"
 )
 
 var (
@@ -30,7 +31,13 @@ var (
 func TestMedia_LibraryAndServe(t *testing.T) {
 	asset := media.Asset{ID: "a1", Filename: "logo.png", ContentType: "image/png", Size: 9, StorageKey: "assets/a1/logo.png"}
 	svc := &fakeMediaSvc{
-		listFn: func(ctx context.Context) ([]media.Asset, error) { return []media.Asset{asset}, nil },
+		listFn: func(ctx context.Context, q media.AssetQuery) (list.Page[media.Asset], error) {
+			// One page at list.MaxLimit, newest first (the default order).
+			if q.Limit != list.MaxLimit || q.Cursor != "" || q.Search != "" || q.Order != (list.Order{}) {
+				t.Errorf("library query = %+v, want one page at list.MaxLimit", q)
+			}
+			return list.Items([]media.Asset{asset}), nil
+		},
 		openFn: func(ctx context.Context, id string) (media.Asset, io.ReadCloser, error) {
 			return asset, io.NopCloser(strings.NewReader("PNG-BYTES")), nil
 		},
@@ -300,12 +307,12 @@ func (m *memAssets) UpdateAlt(_ context.Context, id, alt string) (media.Asset, e
 	m.byID[id] = a
 	return a, nil
 }
-func (m *memAssets) List(context.Context) ([]media.Asset, error) {
+func (m *memAssets) List(context.Context, media.AssetQuery) (list.Page[media.Asset], error) {
 	out := make([]media.Asset, 0, len(m.byID))
 	for _, a := range m.byID {
 		out = append(out, a)
 	}
-	return out, nil
+	return list.Items(out), nil
 }
 func (m *memAssets) Delete(_ context.Context, id string) error {
 	delete(m.byID, id)

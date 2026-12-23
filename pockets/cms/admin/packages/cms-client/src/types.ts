@@ -80,6 +80,19 @@ export interface Capabilities {
    * the cms mount like `url`.
    */
   preview_path?: string;
+  /** The media upload policy (contract 0.8). */
+  upload: UploadPolicy;
+}
+
+/** What the server accepts as one media upload. */
+export interface UploadPolicy {
+  /**
+   * The request body cap, after the server's 32 MiB default. The multipart
+   * framing counts against it, so a file of exactly this size is still refused.
+   */
+  max_bytes: number;
+  /** The media types allowed. Advisory: the server sniffs the bytes and decides. */
+  allowed_types: string[];
 }
 
 /** GET schema: the registry the admin renders forms from. */

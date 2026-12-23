@@ -37,10 +37,20 @@ type schemaJSON struct {
 // preview route). PreviewPath, set only with Preview, is the path an entry
 // ID is appended to ({PreviewPath}/{id}); like every path here it is
 // relative to the cms mount (a pockets.PrefixRegistrar prefix is not in it).
+// Upload is the media upload policy.
 type capabilitiesJSON struct {
-	WorkingCopy bool   `json:"working_copy"`
-	Preview     bool   `json:"preview"`
-	PreviewPath string `json:"preview_path,omitempty"`
+	WorkingCopy bool       `json:"working_copy"`
+	Preview     bool       `json:"preview"`
+	PreviewPath string     `json:"preview_path,omitempty"`
+	Upload      uploadJSON `json:"upload"`
+}
+
+// uploadJSON is the media upload policy. MaxBytes is the request body cap an
+// upload must fit in (multipart framing included), after the 32 MiB default.
+// AllowedTypes is advisory: the server sniffs the bytes and decides.
+type uploadJSON struct {
+	MaxBytes     int64    `json:"max_bytes"`
+	AllowedTypes []string `json:"allowed_types"`
 }
 
 // typeJSON is one content type.
@@ -93,9 +103,10 @@ type kindJSON struct {
 
 // schema answers GET schema.
 func (h *handlers) schema(w http.ResponseWriter, _ *http.Request) {
+	upload := uploadJSON{MaxBytes: h.maxUploadBytes, AllowedTypes: nonNil(h.media.AllowedMediaTypes())}
 	out := schemaJSON{
 		Contract:     ContractVersion,
-		Capabilities: capabilitiesJSON{WorkingCopy: h.entries.HasWorkingCopy(), Preview: h.previewPath != "", PreviewPath: h.previewPath},
+		Capabilities: capabilitiesJSON{WorkingCopy: h.entries.HasWorkingCopy(), Preview: h.previewPath != "", PreviewPath: h.previewPath, Upload: upload},
 		Types:        []typeJSON{},
 		Blocks:       []blockJSON{},
 	}

@@ -7,9 +7,11 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/media"
+	"github.com/gopernicus/gopernicus/sdk/pkg/list"
 	"github.com/gopernicus/gopernicus/sdk/pkg/web"
 )
 
@@ -34,14 +36,28 @@ type assetJSON struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
-// listMedia answers GET media.
+// listMedia answers GET media?q=&limit=&cursor=, newest first. q matches the
+// filename (a case-insensitive literal substring).
 func (h *handlers) listMedia(w http.ResponseWriter, r *http.Request) {
-	as, err := h.media.ListAssets(r.Context())
+	q := r.URL.Query()
+	limit := 0
+	if s := q.Get("limit"); s != "" {
+		var err error
+		if limit, err = strconv.Atoi(s); err != nil || limit < 0 {
+			web.RespondJSONError(w, web.ErrBadRequest("limit must be a non-negative integer"))
+			return
+		}
+	}
+	page, err := h.media.ListAssets(r.Context(), media.AssetQuery{Request: list.Request{
+		Cursor: q.Get("cursor"),
+		Limit:  limit,
+		Search: q.Get("q"),
+	}})
 	if err != nil {
 		respondError(w, err)
 		return
 	}
-	_ = web.RespondJSONOK(w, collect(as, toAssetJSON))
+	_ = web.RespondJSONOK(w, list.MapPage(page, toAssetJSON))
 }
 
 // uploadMedia answers POST media: a multipart/form-data body with one "file"

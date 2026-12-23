@@ -202,11 +202,11 @@ func testMediaDimensionsAndAlt(t *testing.T, repos cms.Repositories) {
 	if err != nil || got.Width != 1600 || got.Height != 900 {
 		t.Fatalf("Get dims = %dx%d (err %v), want 1600x900", got.Width, got.Height, err)
 	}
-	listed, err := repo.List(ctx)
-	if err != nil || len(listed) != 2 {
-		t.Fatalf("List = %v (err %v)", listed, err)
+	listed, err := repo.List(ctx, media.AssetQuery{})
+	if err != nil || len(listed.Items) != 2 {
+		t.Fatalf("List = %v (err %v)", listed.Items, err)
 	}
-	for _, l := range listed {
+	for _, l := range listed.Items {
 		if l.ID == created.ID && (l.Width != 1600 || l.Height != 900) {
 			t.Errorf("List dims = %dx%d", l.Width, l.Height)
 		}

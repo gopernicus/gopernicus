@@ -120,6 +120,11 @@ it. On a database where two types share a slug the migration fails and rolls bac
 with no ledger row; rename one entry and rerun. Find them first with
 `SELECT slug FROM entries GROUP BY slug HAVING count(*) > 1`.
 
+`0027_assets_created_idx.sql` adds `idx_assets_created` on `(created_at, id)`, the
+access path of the paged media list (`AssetRepository.List`, newest first). It is
+**admitted, not required**: without it every page sorts the whole table.
+`StatusCheck` does not check it.
+
 ## Converting categories to tags
 
 The cms pocket keeps tags only (admin contract 0.5). Category rows and their entry

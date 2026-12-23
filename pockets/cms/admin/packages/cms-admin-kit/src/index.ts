@@ -6,6 +6,8 @@ export { coreEditors } from "./registry.ts";
 export { CloseButton, Confirm, Modal, useModalClose } from "./Modal.tsx";
 export type { ConfirmProps, ModalProps } from "./Modal.tsx";
 export { EntryPicker, MediaPicker } from "./editors/pickers.tsx";
+export { AssetTile } from "./AssetTile.tsx";
+export type { AssetTileProps } from "./AssetTile.tsx";
 export { useFieldValues } from "./useFieldValues.ts";
 export { fieldValuesReducer, initFieldValues } from "./state.ts";
 export type { FieldValues, FieldValuesAction, FieldValuesState } from "./state.ts";

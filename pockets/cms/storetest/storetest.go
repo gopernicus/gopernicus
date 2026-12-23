@@ -122,6 +122,8 @@ func Run(t *testing.T, newRepos func(t *testing.T) cms.Repositories) {
 		t.Run("CRUDRoundTrip", func(t *testing.T) { testMediaCRUD(t, newRepos(t)) })
 		t.Run("AbsentNotFound", func(t *testing.T) { testMediaAbsent(t, newRepos(t)) })
 		t.Run("ListNewestFirst", func(t *testing.T) { testMediaListOrder(t, newRepos(t)) })
+		t.Run("ListPagesAcrossEqualCreatedAt", func(t *testing.T) { testMediaListPaging(t, newRepos(t)) })
+		t.Run("SearchFilename", func(t *testing.T) { testMediaSearchFilename(t, newRepos(t)) })
 		t.Run("DBGeneratedIDOnEmpty", func(t *testing.T) { testMediaDBGeneratedID(t, newRepos(t)) })
 		t.Run("SuppliedIDStoredVerbatim", func(t *testing.T) { testMediaSuppliedID(t, newRepos(t)) })
 		t.Run("DimensionsAltGetMany", func(t *testing.T) { testMediaDimensionsAndAlt(t, newRepos(t)) })
@@ -979,9 +981,9 @@ func testMediaCRUD(t *testing.T, repos cms.Repositories) {
 		t.Fatalf("Get: filename=%q err=%v", got.Filename, err)
 	}
 
-	list, err := repo.List(ctx)
-	if err != nil || len(list) != 1 || list[0].ID != created.ID {
-		t.Fatalf("List: %v (err=%v)", list, err)
+	page, err := repo.List(ctx, media.AssetQuery{})
+	if err != nil || len(page.Items) != 1 || page.Items[0].ID != created.ID {
+		t.Fatalf("List: %v (err=%v)", page.Items, err)
 	}
 
 	if err := repo.Delete(ctx, created.ID); err != nil {
@@ -1012,12 +1014,120 @@ func testMediaListOrder(t *testing.T, repos cms.Repositories) {
 		t.Fatalf("Create newer: %v", err)
 	}
 
-	list, err := repo.List(ctx)
+	page, err := repo.List(ctx, media.AssetQuery{})
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	if len(list) != 2 || list[0].ID != newer.ID || list[1].ID != older.ID {
-		t.Errorf("List order = %v, want newest first", list)
+	if len(page.Items) != 2 || page.Items[0].ID != newer.ID || page.Items[1].ID != older.ID {
+		t.Errorf("List order = %v, want newest first", page.Items)
+	}
+	if page.HasMore || page.NextCursor != "" {
+		t.Errorf("List of every asset: has_more=%v next_cursor=%q, want the end", page.HasMore, page.NextCursor)
+	}
+}
+
+// testMediaListPaging pages assets that share one created_at, two at a time:
+// the id DESC tiebreak keeps every asset on exactly one page, and the last
+// page carries no cursor.
+func testMediaListPaging(t *testing.T, repos cms.Repositories) {
+	ctx := context.Background()
+	repo := repos.Media
+
+	var want []string
+	for i := range 5 {
+		// Two pairs share an instant; the fifth is newest.
+		at := suiteBase.Add(time.Duration(i/2) * time.Minute)
+		a, err := media.NewAsset(ids, "file-"+strconv.Itoa(i)+".png", "image/png", 10, at)
+		if err != nil {
+			t.Fatalf("NewAsset: %v", err)
+		}
+		created, err := repo.Create(ctx, a)
+		if err != nil {
+			t.Fatalf("Create %d: %v", i, err)
+		}
+		want = append(want, created.ID)
+	}
+
+	var got []string
+	cursor := ""
+	for pages := 0; ; pages++ {
+		if pages > 5 {
+			t.Fatalf("List did not end after %d pages: %v", pages, got)
+		}
+		page, err := repo.List(ctx, media.AssetQuery{Request: listing.Request{Limit: 2, Cursor: cursor}})
+		if err != nil {
+			t.Fatalf("List page %d: %v", pages, err)
+		}
+		for _, a := range page.Items {
+			got = append(got, a.ID)
+		}
+		if !page.HasMore {
+			if page.NextCursor != "" {
+				t.Errorf("last page next_cursor = %q, want none", page.NextCursor)
+			}
+			if pages != 2 || len(page.Items) != 1 {
+				t.Errorf("last page = page %d with %d items, want page 2 with 1", pages, len(page.Items))
+			}
+			break
+		}
+		if page.NextCursor == "" {
+			t.Fatalf("page %d has_more without a cursor", pages)
+		}
+		cursor = page.NextCursor
+	}
+
+	// Newest first, id DESC between equal instants.
+	byOrder := slices.Clone(want)
+	sort.SliceStable(byOrder, func(i, j int) bool {
+		ti, tj := slices.Index(want, byOrder[i])/2, slices.Index(want, byOrder[j])/2
+		if ti != tj {
+			return ti > tj
+		}
+		return byOrder[i] > byOrder[j]
+	})
+	if !slices.Equal(got, byOrder) {
+		t.Errorf("paged ids = %v, want %v", got, byOrder)
+	}
+}
+
+// testMediaSearchFilename matches Request.Search against the filename alone:
+// a case-insensitive literal substring, as entry titles are.
+func testMediaSearchFilename(t *testing.T, repos cms.Repositories) {
+	ctx := context.Background()
+	repo := repos.Media
+	for i, name := range []string{"Spring-Drive.png", "spring_menu.pdf", "hours.jpg", "100%.png", "abc.png"} {
+		a, err := media.NewAsset(ids, name, "image/png", 10, suiteBase.Add(time.Duration(i)*time.Second))
+		if err != nil {
+			t.Fatalf("NewAsset: %v", err)
+		}
+		a.Alt = "spring alt text"
+		if _, err := repo.Create(ctx, a); err != nil {
+			t.Fatalf("Create %s: %v", name, err)
+		}
+	}
+	for _, tc := range []struct {
+		search string
+		want   []string
+	}{
+		{"SPRING", []string{"Spring-Drive.png", "spring_menu.pdf"}},
+		{"g_m", []string{"spring_menu.pdf"}},
+		{"100%", []string{"100%.png"}},
+		{"a_c", nil},
+		{" hours ", []string{"hours.jpg"}},
+		{"alt text", nil},
+	} {
+		page, err := repo.List(ctx, media.AssetQuery{Request: listing.Request{Search: tc.search}})
+		if err != nil {
+			t.Fatalf("List search %q: %v", tc.search, err)
+		}
+		var got []string
+		for _, a := range page.Items {
+			got = append(got, a.Filename)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("List search %q = %q, want %q", tc.search, got, tc.want)
+		}
 	}
 }
 

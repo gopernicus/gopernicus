@@ -296,12 +296,12 @@ func TestAssetRepo_CreateGetListDelete(t *testing.T) {
 		t.Errorf("Get() Filename = %q, want %q", got.Filename, "photo.jpg")
 	}
 
-	list, err := repos.Media.List(ctx)
+	page, err := repos.Media.List(ctx, media.AssetQuery{})
 	if err != nil {
 		t.Fatalf("List() error = %v", err)
 	}
-	if len(list) != 1 || list[0].ID != created.ID {
-		t.Errorf("List() = %v, want one item with id %q", list, created.ID)
+	if len(page.Items) != 1 || page.Items[0].ID != created.ID {
+		t.Errorf("List() = %v, want one item with id %q", page.Items, created.ID)
 	}
 
 	if err := repos.Media.Delete(ctx, created.ID); err != nil {

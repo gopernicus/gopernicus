@@ -338,7 +338,7 @@ func (r refEntries) List(_ context.Context, q content.EntryQuery) (list.Page[con
 			all = append(all, e)
 		}
 	}
-	return refPage(all, q.Request)
+	return refPage(all, q.Request, content.OrderFields, entryKey)
 }
 
 func (r refEntries) ListByTerm(_ context.Context, termID string, q content.EntryQuery) (list.Page[content.Entry], error) {
@@ -360,7 +360,7 @@ func (r refEntries) ListByTerm(_ context.Context, termID string, q content.Entry
 			}
 		}
 	}
-	return refPage(matched, q.Request)
+	return refPage(matched, q.Request, content.OrderFields, entryKey)
 }
 
 // SetTerms replaces the entry's tag links; links to a term of another kind
@@ -402,20 +402,22 @@ func (r *reference) tagIDs(entryID string) []string {
 // implement, hand-rolled here so the reference impl paginates identically. It
 // encodes the cursor from the record's stored created_at (this store keeps
 // nanoseconds, so no truncation happens), which is the property the precision
-// case guards. created_at is the only sortable field (content.OrderFields).
-func refPage(items []content.Entry, req list.Request) (list.Page[content.Entry], error) {
+// case guards. created_at is the only sortable field (content.OrderFields,
+// media.OrderFields); key reads a record's created_at and id.
+func refPage[T any](items []T, req list.Request, fields map[string]list.OrderField, key func(T) (time.Time, string)) (list.Page[T], error) {
 	if err := req.Validate(); err != nil {
-		return list.Page[content.Entry]{}, err
+		return list.Page[T]{}, err
 	}
 	if req.Order.Field != "" {
-		if _, ok := content.OrderFields[req.Order.Field]; !ok {
-			return list.Page[content.Entry]{}, fmt.Errorf("unknown order field %q: %w", req.Order.Field, sdk.ErrInvalidInput)
+		if _, ok := fields[req.Order.Field]; !ok {
+			return list.Page[T]{}, fmt.Errorf("unknown order field %q: %w", req.Order.Field, sdk.ErrInvalidInput)
 		}
 	}
 	asc := req.Order.Direction == list.ASC
 
 	sort.Slice(items, func(i, j int) bool {
-		ti, tj := items[i].CreatedAt, items[j].CreatedAt
+		ti, idi := key(items[i])
+		tj, idj := key(items[j])
 		if !ti.Equal(tj) {
 			if asc {
 				return ti.Before(tj)
@@ -423,15 +425,16 @@ func refPage(items []content.Entry, req list.Request) (list.Page[content.Entry],
 			return ti.After(tj)
 		}
 		if asc {
-			return items[i].ID < items[j].ID
+			return idi < idj
 		}
-		return items[i].ID > items[j].ID
+		return idi > idj
 	})
 
 	total := int64(len(items))
 	limit := req.NormalizedLimit(list.Limits{})
-	encode := func(e content.Entry) (string, error) {
-		return list.EncodeCursor(orderField, e.CreatedAt, e.ID)
+	encode := func(e T) (string, error) {
+		at, id := key(e)
+		return list.EncodeCursor(orderField, at, id)
 	}
 
 	if req.ResolvedStrategy() == list.StrategyOffset {
@@ -446,7 +449,7 @@ func refPage(items []content.Entry, req list.Request) (list.Page[content.Entry],
 		}
 		pg, err := list.TrimPage(window, limit, encode)
 		if err != nil {
-			return list.Page[content.Entry]{}, err
+			return list.Page[T]{}, err
 		}
 		pg.NextCursor = ""
 		pg.HasPrev = req.Offset > 0
@@ -458,7 +461,7 @@ func refPage(items []content.Entry, req list.Request) (list.Page[content.Entry],
 
 	cur, err := list.DecodeCursor(req.Cursor, orderField)
 	if err != nil {
-		return list.Page[content.Entry]{}, err
+		return list.Page[T]{}, err
 	}
 
 	var cv time.Time
@@ -467,11 +470,11 @@ func refPage(items []content.Entry, req list.Request) (list.Page[content.Entry],
 		var ok bool
 		cv, ok = cur.OrderValue.(time.Time)
 		if !ok {
-			return list.Page[content.Entry]{}, fmt.Errorf("cursor order value must be a timestamp: %w", sdk.ErrInvalidInput)
+			return list.Page[T]{}, fmt.Errorf("cursor order value must be a timestamp: %w", sdk.ErrInvalidInput)
 		}
 		forward = forward[:0:0]
 		for _, e := range items {
-			if refAfterCursor(e, cv, cur.PK, asc) {
+			if refAfterCursor(e, key, cv, cur.PK, asc) {
 				forward = append(forward, e)
 			}
 		}
@@ -482,13 +485,13 @@ func refPage(items []content.Entry, req list.Request) (list.Page[content.Entry],
 	}
 	pg, err := list.TrimPage(window, limit, encode)
 	if err != nil {
-		return list.Page[content.Entry]{}, err
+		return list.Page[T]{}, err
 	}
 
 	if cur != nil {
-		var before []content.Entry
+		var before []T
 		for _, e := range items {
-			if !refAfterCursor(e, cv, cur.PK, asc) {
+			if !refAfterCursor(e, key, cv, cur.PK, asc) {
 				before = append(before, e)
 			}
 		}
@@ -496,7 +499,7 @@ func refPage(items []content.Entry, req list.Request) (list.Page[content.Entry],
 			before = before[len(before)-limit-1:]
 		}
 		if err := list.MarkPrevPage(&pg, before, limit, encode); err != nil {
-			return list.Page[content.Entry]{}, err
+			return list.Page[T]{}, err
 		}
 	}
 
@@ -506,19 +509,24 @@ func refPage(items []content.Entry, req list.Request) (list.Page[content.Entry],
 	return pg, nil
 }
 
+// entryKey and assetKey are refPage's keys: a record's created_at and id.
+func entryKey(e content.Entry) (time.Time, string) { return e.CreatedAt, e.ID }
+func assetKey(a media.Asset) (time.Time, string)   { return a.CreatedAt, a.ID }
+
 // refAfterCursor reports whether e sorts strictly after the cursor under the
 // resolved direction — the next-page predicate.
-func refAfterCursor(e content.Entry, cv time.Time, cpk string, asc bool) bool {
-	if !e.CreatedAt.Equal(cv) {
+func refAfterCursor[T any](e T, key func(T) (time.Time, string), cv time.Time, cpk string, asc bool) bool {
+	at, id := key(e)
+	if !at.Equal(cv) {
 		if asc {
-			return e.CreatedAt.After(cv)
+			return at.After(cv)
 		}
-		return e.CreatedAt.Before(cv)
+		return at.Before(cv)
 	}
 	if asc {
-		return e.ID > cpk
+		return id > cpk
 	}
-	return e.ID < cpk
+	return id < cpk
 }
 
 // --- taxonomy.TermRepository ---
@@ -792,20 +800,16 @@ func (r refAssets) UpdateAlt(_ context.Context, id, alt string) (media.Asset, er
 	return a, nil
 }
 
-func (r refAssets) List(_ context.Context) ([]media.Asset, error) {
+func (r refAssets) List(_ context.Context, q media.AssetQuery) (list.Page[media.Asset], error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	out := make([]media.Asset, 0, len(r.assets))
+	var all []media.Asset
 	for _, a := range r.assets {
-		out = append(out, a)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
-			return out[i].ID > out[j].ID
+		if list.MatchesSearch(a.Filename, q.Search) {
+			all = append(all, a)
 		}
-		return out[i].CreatedAt.After(out[j].CreatedAt)
-	})
-	return out, nil
+	}
+	return refPage(all, q.Request, media.OrderFields, assetKey)
 }
 
 func (r refAssets) Delete(_ context.Context, id string) error {

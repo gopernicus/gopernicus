@@ -99,7 +99,7 @@ found, with no redirect.
 | `/content/{type}/new` | Create an entry from a title |
 | `/content/{type}/{id}` | The entry editor: autosave (the delay before a save shows quietly, unannounced), Publish, a full-size preview dialog (after any pending autosave lands, and not while the editor is stale or a save was refused; Reload, Close or Escape), "View on site" for a published entry (with pending changes it notes the link shows the live page), delete; tags ticked in the sidebar, and "Add tag" makes one in place |
 | `/settings/{type}` | A singleton type's settings (reserved; not built) |
-| `/media` | Media library (reserved; not built) |
+| `/media` | The media library: every file newest first (a thumbnail for an image, a file badge otherwise), a filename search (`q`, in the URL query), "Load more". "Choose files" queues one or more files, which upload one at a time, each row waiting (Cancel), uploading, done or failed (Retry); a file the server would refuse (empty, over `capabilities.upload.max_bytes`, or a type outside `allowed_types`) fails on its row without being sent. A done image row has its alt text in place. Leaving asks while files wait; a 401 stops the queue and keeps the rows. A file opens in a dialog: alt text, Copy URL (the absolute address; a read-only field when the browser refuses the clipboard), and Delete, which asks first: entries using the file show nothing in its place (contract 0.8) |
 | `/tags` | Tags: add, rename, edit the slug (it moves the tag's public URL, `/tag/{slug}`), delete |
 | `/menus`, `/menus/{id}` | Menus (reserved; not built) |
 | `/inquiries`, `/inquiries/{id}` | Inquiries (reserved; not built) |
@@ -118,7 +118,9 @@ bundle `e2e/build.mjs` writes for the base path `/studio`. It covers list,
 create, every field kind, save, reload, publish, the public page, a
 server-side field error, delete, pending changes (the row mark, the working
 title, the filter and its paging), tags (add, rename, slug, delete, and "Add tag"
-in the editor), the preview dialog (full viewport at 390 px too, Escape and
+in the editor), media (a keyboard upload of two files with alt text in place,
+the image picker, paging and search, a 400 and a 413 on their rows, the detail
+dialog, Copy URL and its fallback, and delete), the preview dialog (full viewport at 390 px too, Escape and
 Close returning focus), "View on site", a silent status region while typing,
 a keyboard-only pass, axe on every screen and the CSP:
 

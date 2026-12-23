@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/media"
+	"github.com/gopernicus/gopernicus/sdk/pkg/list"
 	"github.com/gopernicus/gopernicus/sdk/pkg/web"
 )
 
@@ -28,6 +29,10 @@ const (
 	sniffBytes = 512
 )
 
+// libraryQuery is the one page the goth media library and image picker read:
+// list.MaxLimit assets, newest first. Older assets are not offered there.
+var libraryQuery = media.AssetQuery{Request: list.Request{Limit: list.MaxLimit}}
+
 // inlineMediaTypes are the asset types Serve lets a browser render in place;
 // every other type is served as an attachment (pdf included).
 var inlineMediaTypes = map[string]bool{
@@ -42,7 +47,7 @@ type mediaService interface {
 	Upload(ctx context.Context, filename, contentType string, size int64, reader io.Reader) (media.Asset, error)
 	GetAsset(ctx context.Context, id string) (media.Asset, error)
 	GetMany(ctx context.Context, ids []string) (map[string]media.Asset, error)
-	ListAssets(ctx context.Context) ([]media.Asset, error)
+	ListAssets(ctx context.Context, q media.AssetQuery) (list.Page[media.Asset], error)
 	OpenAsset(ctx context.Context, id string) (media.Asset, io.ReadCloser, error)
 	DeleteAsset(ctx context.Context, id string) error
 }
@@ -66,14 +71,15 @@ func NewMediaHandlers(svc mediaService, views Views, maxUploadBytes int64) *Medi
 	return &MediaHandlers{svc: svc, views: views, maxUploadBytes: maxUploadBytes}
 }
 
-// Library lists assets and renders the upload form.
+// Library lists assets and renders the upload form. It shows one page of
+// list.MaxLimit assets, newest first; older ones are not listed here.
 func (h *MediaHandlers) Library(w http.ResponseWriter, r *http.Request) {
-	assets, err := h.svc.ListAssets(r.Context())
+	page, err := h.svc.ListAssets(r.Context(), libraryQuery)
 	if err != nil {
 		h.renderError(w, r, err)
 		return
 	}
-	web.Render(r.Context(), w, http.StatusOK, h.views.MediaLibrary(assets, ""))
+	web.Render(r.Context(), w, http.StatusOK, h.views.MediaLibrary(page.Items, ""))
 }
 
 // Upload handles the multipart upload form. A body past the cap answers 413.
@@ -156,8 +162,8 @@ func (h *MediaHandlers) renderError(w http.ResponseWriter, r *http.Request, err 
 }
 
 func (h *MediaHandlers) renderLibraryError(w http.ResponseWriter, r *http.Request, status int, msg string) {
-	assets, _ := h.svc.ListAssets(r.Context())
-	web.Render(r.Context(), w, status, h.views.MediaLibrary(assets, msg))
+	page, _ := h.svc.ListAssets(r.Context(), libraryQuery)
+	web.Render(r.Context(), w, status, h.views.MediaLibrary(page.Items, msg))
 }
 
 // contentDisposition builds the asset's Content-Disposition with

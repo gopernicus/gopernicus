@@ -10,6 +10,12 @@ carries the turso-specific upgrade steps.
 index. If draft counts grow, add `entry_drafts (updated_at DESC, entry_id)` in a
 new host migration.
 
+## Media list
+
+`0027_assets_created_idx.sql` adds `idx_assets_created` on `(created_at, id)`, the
+access path of the paged media list. No boot check asks for it; after upgrading,
+confirm 0027 is in your ledger.
+
 ## Converting categories to tags
 
 The cms pocket keeps tags only (admin contract 0.5). Category rows and their entry

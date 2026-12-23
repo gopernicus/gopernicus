@@ -482,12 +482,12 @@ test("edits autosave can't save are guarded, and unknown paths are Not found", a
   await expect(heading(page, "Not found")).toBeVisible();
   await expectAxeClean(page);
   // The old /{type} paths, with no redirect, and screens not built yet.
-  for (const path of ["/page", `/page/${entry.id}`, "/media", "/settings/page"]) {
+  for (const path of ["/page", `/page/${entry.id}`, "/menus", "/settings/page"]) {
     await open(page, path);
     await expect(heading(page, "Not found")).toBeVisible();
     await expect(page).toHaveURL(new RegExp(`/studio${path}$`));
   }
-  await expect(page.getByRole("navigation", { name: "Admin" }).getByRole("link", { name: "Media" })).toHaveCount(0);
+  await expect(page.getByRole("navigation", { name: "Admin" }).getByRole("link", { name: "Menus" })).toHaveCount(0);
   await open(page, `/content/page/no-such-entry`);
   await expect(heading(page, "Entry not found")).toBeVisible();
   await expectNoCspViolations(page);

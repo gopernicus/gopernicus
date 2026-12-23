@@ -9,6 +9,7 @@ import (
 	pgxdb "github.com/gopernicus/gopernicus/integrations/datastores/pgxdb"
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/media"
 	"github.com/gopernicus/gopernicus/sdk"
+	"github.com/gopernicus/gopernicus/sdk/pkg/list"
 )
 
 // AssetStore implements media.AssetRepository (metadata) over a PostgreSQL
@@ -100,22 +101,23 @@ func (s *AssetStore) Get(ctx context.Context, id string) (media.Asset, error) {
 	return row.toDomain(), nil
 }
 
-// List returns all assets, newest first.
-func (s *AssetStore) List(ctx context.Context) ([]media.Asset, error) {
-	q := `SELECT ` + assetColumns + ` FROM ` + s.table(assetsTable) + ` ORDER BY created_at DESC, id DESC`
-	rows, err := s.db.Query(ctx, q)
+// List returns a page of the assets matching q, in the resolved order (default
+// created_at DESC, id DESC); idx_assets_created (0027) is its access path.
+func (s *AssetStore) List(ctx context.Context, q media.AssetQuery) (list.Page[media.Asset], error) {
+	lq := pgxdb.ListQuery[assetRow]{
+		BaseSQL:      `SELECT ` + assetColumns + ` FROM ` + s.table(assetsTable),
+		OrderFields:  media.OrderFields,
+		DefaultOrder: media.DefaultOrder,
+		SearchFields: media.SearchFields,
+		PK:           "id",
+		OrderValueOf: func(r assetRow, _ string) any { return r.CreatedAt },
+		PKOf:         func(r assetRow) string { return r.ID },
+	}
+	page, err := pgxdb.List(ctx, s.db, lq, q.Request)
 	if err != nil {
-		return nil, pgxdb.MapError(err)
+		return list.Page[media.Asset]{}, err
 	}
-	assets, err := pgx.CollectRows(rows, pgx.RowToStructByName[assetRow])
-	if err != nil {
-		return nil, pgxdb.MapError(err)
-	}
-	var out []media.Asset
-	for _, a := range assets {
-		out = append(out, a.toDomain())
-	}
-	return out, nil
+	return list.MapPage(page, assetRow.toDomain), nil
 }
 
 // GetMany returns the assets with the given ids, keyed by id.

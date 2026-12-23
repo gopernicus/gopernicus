@@ -130,11 +130,25 @@ test("media.upload sends one multipart file part and no JSON content type", asyn
   assert.equal(seen[0]?.headers["Content-Type"], undefined, "fetch sets the multipart boundary");
 });
 
+test("media.list sends only the query given and reads a page", async () => {
+  const { fetch, seen } = fakeFetch(
+    json(200, { items: [] }),
+    json(200, { items: [{ id: "a1" }], next_cursor: "c2", has_more: true }),
+  );
+  const c = createClient({ fetch });
+  await c.media.list();
+  const page = await c.media.list({ q: "logo png", limit: 2, cursor: "c1" });
+  assert.equal(seen[0]?.url, "/admin/api/media");
+  assert.equal(seen[1]?.url, "/admin/api/media?q=logo+png&limit=2&cursor=c1");
+  assert.equal(page.next_cursor, "c2");
+  assert.equal(page.has_more, true);
+});
+
 test("checkContract compares the schema's contract with the client's", async () => {
-  const { fetch } = fakeFetch(json(200, { contract: "0.7", types: [], blocks: [], kinds: [] }), json(200, { contract: "0.5", types: [], blocks: [], kinds: [] }));
+  const { fetch } = fakeFetch(json(200, { contract: "0.8", types: [], blocks: [], kinds: [] }), json(200, { contract: "0.5", types: [], blocks: [], kinds: [] }));
   const c = createClient({ fetch });
 
-  assert.deepEqual(await c.checkContract(), { server: "0.7", client: "0.7", fit: "match" });
+  assert.deepEqual(await c.checkContract(), { server: "0.8", client: "0.8", fit: "match" });
   assert.equal((await c.checkContract()).fit, "major");
 });
 

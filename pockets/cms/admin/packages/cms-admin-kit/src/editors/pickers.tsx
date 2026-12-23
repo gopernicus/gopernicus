@@ -1,7 +1,8 @@
 // The media and entry pickers, and the image and relation editors built on them.
 
 import { useEffect, useId, useRef, useState } from "react";
-import type { Asset, EntrySummary } from "@gopernicus/cms-client";
+import { uploadRefusal, type Asset, type EntrySummary } from "@gopernicus/cms-client";
+import { AssetTile } from "../AssetTile.tsx";
 import { useKit, type EditorProps } from "../context.tsx";
 import { formMessage } from "../errors.ts";
 import { CloseButton, Modal, useModalClose } from "../Modal.tsx";
@@ -12,32 +13,92 @@ export interface MediaPickerProps {
   onClose(asset: Asset | null, warning?: string): void;
 }
 
-/** Lists image assets to choose from, with an upload. */
+const MEDIA_PAGE_SIZE = 24;
+const MEDIA_SEARCH_DELAY_MS = 300;
+
+/** The images of a page; the media list holds every file type. */
+const images = (as: readonly Asset[]) => as.filter((a) => a.content_type.startsWith("image/"));
+
+/**
+ * Pages through the image assets, newest first, with a filename search and
+ * "Load more", and offers an upload. A page holds every file type, so one
+ * with few images shows few; Load more reads the next.
+ */
 export function MediaPicker({ open, onClose }: MediaPickerProps) {
-  const { client } = useKit();
+  const { client, schema, announce } = useKit();
   const [assets, setAssets] = useState<Asset[] | null>(null);
+  const [cursor, setCursor] = useState<string | undefined>(undefined);
+  const [loading, setLoading] = useState(false);
+  const [q, setQ] = useState("");
+  const [query, setQuery] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [alt, setAlt] = useState("");
   const uploadId = useId();
   const altId = useId();
+  const searchId = useId();
   // The upload finishes outside the dialog's render, so it closes the dialog
   // through a ref its body fills in.
   const closeWith = useRef<((v: string) => void) | null>(null);
+  // Bumped by every fresh load, so a "Load more" answer for an older search is dropped.
+  const generation = useRef(0);
+
+  useEffect(() => {
+    if (!open) return;
+    setError("");
+    setAlt("");
+    setQ("");
+    setQuery("");
+  }, [open]);
+
+  useEffect(() => {
+    const t = setTimeout(() => setQuery(q.trim()), MEDIA_SEARCH_DELAY_MS);
+    return () => clearTimeout(t);
+  }, [q]);
 
   useEffect(() => {
     if (!open) return;
     let live = true;
-    setError("");
-    setAlt("");
-    client.media.list().then(
-      (r) => live && setAssets(r.items.filter((a) => a.content_type.startsWith("image/"))),
-      (e: unknown) => live && setError(formMessage(e)),
+    const gen = ++generation.current;
+    setLoading(true);
+    client.media.list({ q: query, limit: MEDIA_PAGE_SIZE }).then(
+      (p) => {
+        if (!live || gen !== generation.current) return;
+        setAssets(images(p.items));
+        setCursor(p.has_more ? p.next_cursor : undefined);
+        setLoading(false);
+        setError("");
+      },
+      (e: unknown) => { if (live) { setLoading(false); setError(formMessage(e)); } },
     );
     return () => { live = false; };
-  }, [open, client]);
+  }, [open, query, client]);
+
+  async function loadMore() {
+    if (!cursor || loading) return;
+    const gen = generation.current;
+    setLoading(true);
+    try {
+      const p = await client.media.list({ q: query, limit: MEDIA_PAGE_SIZE, cursor });
+      if (gen !== generation.current) return;
+      const seen = new Set((assets ?? []).map((a) => a.id));
+      const more = images(p.items).filter((a) => !seen.has(a.id));
+      setAssets([...(assets ?? []), ...more]);
+      setCursor(p.has_more ? p.next_cursor : undefined);
+      announce(`${more.length} more ${more.length === 1 ? "image" : "images"} loaded.`);
+    } catch (e) {
+      if (gen === generation.current) setError(formMessage(e));
+    } finally {
+      if (gen === generation.current) setLoading(false);
+    }
+  }
 
   async function upload(file: File) {
+    const refused = uploadRefusal(file, schema.capabilities);
+    if (refused) {
+      setError(refused);
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -78,22 +139,32 @@ export function MediaPicker({ open, onClose }: MediaPickerProps) {
       <div className="gp-field">
         <label htmlFor={uploadId}>Upload an image</label>
         <input id={uploadId} type="file" accept="image/*" disabled={busy}
-          onChange={(e) => { const f = e.target.files?.[0]; if (f) void upload(f); }} />
+          onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void upload(f); }} />
+      </div>
+      <div className="gp-field">
+        <label htmlFor={searchId}>Search filenames</label>
+        <input id={searchId} type="search" className="gp-input" autoComplete="off" spellCheck={false}
+          value={q} onChange={(e) => setQ(e.target.value)} />
       </div>
       {error && <p className="gp-error" role="alert">{error}</p>}
       {assets === null && !error && <p>Loading…</p>}
-      {assets?.length === 0 && <p>No images yet.</p>}
+      {assets?.length === 0 && !cursor && <p>{query ? "No images match." : "No images yet."}</p>}
       <CloseBridge target={closeWith} />
       <ul className="gp-grid" aria-label="Images">
         {assets?.map((a) => (
           <li key={a.id}>
             <CloseButton value={a.id} className="gp-asset">
-              <img src={a.url} alt="" width={a.width || undefined} height={a.height || undefined} loading="lazy" />
-              <span>{a.alt || a.filename}</span>
+              <AssetTile asset={a} />
             </CloseButton>
           </li>
         ))}
       </ul>
+      {cursor && (
+        // Never disabled while loading: a disabled button drops keyboard focus.
+        <button type="button" className="gp-button gp-picker__more" aria-busy={loading} onClick={() => void loadMore()}>
+          {loading ? "Loading…" : "Load more"}
+        </button>
+      )}
       <div className="gp-dialog__actions">
         <CloseButton value="">Cancel</CloseButton>
       </div>
