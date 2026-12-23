@@ -34,12 +34,18 @@ function matches(filename: string, q: string): boolean {
   return !q || fold(filename).includes(fold(q));
 }
 
+/** Statuses the file itself causes (refused type, too large): retrying sends the same refusal. */
+const FILE_REFUSALS = new Set([400, 413, 415]);
+
+/** What a refused write says, other than a 401. */
+function refusalText(err: unknown, action: string): string {
+  if (statusOf(err) === 403) return `You can't ${action}: ${formMessage(err)}`;
+  return `Couldn't ${action}: ${formMessage(err)}`;
+}
+
 /** What a refused write shows, in place. */
 function refusal(err: unknown, action: string): ReactNode {
-  const s = statusOf(err);
-  if (s === 401) return <SessionEnded />;
-  if (s === 403) return `You can't ${action}: ${formMessage(err)}`;
-  return `Couldn't ${action}: ${formMessage(err)}`;
+  return statusOf(err) === 401 ? <SessionEnded /> : refusalText(err, action);
 }
 
 export function Media() {
@@ -47,6 +53,9 @@ export function Media() {
   const { announce } = useKit();
   const { search, setSearch } = useRouter();
   const query = mediaQuery(search);
+  // The search the router holds now, for answers that land after it changed.
+  const queryNow = useRef(query);
+  queryNow.current = query;
   const [q, setQ] = useState(query);
   const [list, setList] = useState<ListState>({ items: [], cursor: undefined, loading: true, error: "" });
   const [denied, setDenied] = useState("");
@@ -117,15 +126,18 @@ export function Media() {
       (a) => {
         dispatch({ type: "done", key: row.key, asset: a });
         // A new file is the newest: it leads the grid when the search admits it.
-        if (matches(a.filename, mediaQuery(window.location.search))) {
+        if (matches(a.filename, queryNow.current)) {
           setList((l) => ({ ...l, items: appendUnseen([a], l.items) }));
         }
         announce(`${a.filename} uploaded.`);
       },
       (err: unknown) => {
-        const signedOut = statusOf(err) === 401;
-        const message = signedOut ? "" : `Couldn't upload: ${formMessage(err)}`;
-        dispatch({ type: "fail", key: row.key, failure: { message, signedOut, retry: true } });
+        const status = statusOf(err);
+        const signedOut = status === 401;
+        const message = signedOut ? "" : refusalText(err, "upload the file");
+        // Retry is for a lapse (401, a server error, the network), not a refusal of the file.
+        const retry = status === undefined || !FILE_REFUSALS.has(status);
+        dispatch({ type: "fail", key: row.key, failure: { message, signedOut, retry } });
         announce(signedOut ? `Uploads stopped: your session ended.` : `${row.file.name}: ${message}`);
       },
     );
@@ -219,7 +231,7 @@ export function Media() {
           {list.items.map((a) => (
             <li key={a.id}>
               <button type="button" className="gp-asset" onClick={() => setDetail(a)}>
-                <AssetTile asset={a} />
+                <AssetTile asset={a} label={a.filename} />
               </button>
             </li>
           ))}
@@ -285,7 +297,6 @@ function UploadItem({ row, onCancel, onRetry, onAltSaved }: {
 /** A done image's alt text, edited in its queue row. */
 function InlineAlt({ asset, onSaved }: { asset: Asset; onSaved(a: Asset): void }) {
   const { client } = useAdmin();
-  const { announce } = useKit();
   const [alt, setAlt] = useState(asset.alt);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<ReactNode>("");
@@ -300,7 +311,6 @@ function InlineAlt({ asset, onSaved }: { asset: Asset; onSaved(a: Asset): void }
       onSaved(a);
       setAlt(a.alt);
       setNote("Saved.");
-      announce(`Alt text for ${a.filename} saved.`);
     } catch (err) {
       setNote(refusal(err, "save the alt text"));
     } finally {
@@ -318,7 +328,7 @@ function InlineAlt({ asset, onSaved }: { asset: Asset; onSaved(a: Asset): void }
       <button type="submit" className="gp-button" aria-busy={busy}>
         Save alt text<span className="gp-visually-hidden"> for {asset.filename}</span>
       </button>
-      {note && <p id={`${id}-note`} className={note === "Saved." ? "gp-help" : "gp-error"}>{note}</p>}
+      <p id={`${id}-note`} role="status" className={note === "Saved." || !note ? "gp-help" : "gp-error"}>{note}</p>
     </form>
   );
 }
@@ -441,15 +451,21 @@ function CopyUrl({ url }: { url: string }) {
     if (fallback) field.current?.select();
   }, [fallback]);
 
-  async function copy() {
+  // The message lands a frame after the region empties, so a repeat of the
+  // same message is announced again (Modern Web Guidance "copy-button").
+  function report(message: string) {
     clearTimeout(timer.current);
     setTip("");
+    requestAnimationFrame(() => setTip(message));
+    timer.current = setTimeout(() => setTip(""), COPIED_MS);
+  }
+
+  async function copy() {
     try {
       await navigator.clipboard.writeText(url);
-      setTip("Copied");
-      timer.current = setTimeout(() => setTip(""), COPIED_MS);
+      report("Copied");
     } catch {
-      setTip("Copy failed");
+      report("Copy failed");
       setFallback(true);
     }
   }

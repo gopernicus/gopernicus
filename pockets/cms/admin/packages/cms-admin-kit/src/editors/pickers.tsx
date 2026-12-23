@@ -148,7 +148,9 @@ export function MediaPicker({ open, onClose }: MediaPickerProps) {
       </div>
       {error && <p className="gp-error" role="alert">{error}</p>}
       {assets === null && !error && <p>Loading…</p>}
-      {assets?.length === 0 && !cursor && <p>{query ? "No images match." : "No images yet."}</p>}
+      {assets?.length === 0 && !loading && (
+        <p>{cursor ? "No images here yet. Load more to look further." : query ? "No images match." : "No images yet."}</p>
+      )}
       <CloseBridge target={closeWith} />
       <ul className="gp-grid" aria-label="Images">
         {assets?.map((a) => (

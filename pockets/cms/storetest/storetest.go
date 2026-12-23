@@ -124,6 +124,8 @@ func Run(t *testing.T, newRepos func(t *testing.T) cms.Repositories) {
 		t.Run("ListNewestFirst", func(t *testing.T) { testMediaListOrder(t, newRepos(t)) })
 		t.Run("ListPagesAcrossEqualCreatedAt", func(t *testing.T) { testMediaListPaging(t, newRepos(t)) })
 		t.Run("SearchFilename", func(t *testing.T) { testMediaSearchFilename(t, newRepos(t)) })
+		t.Run("SearchPaged", func(t *testing.T) { testMediaSearchPaged(t, newRepos(t)) })
+		t.Run("CursorEdges", func(t *testing.T) { testMediaCursorEdges(t, newRepos(t)) })
 		t.Run("DBGeneratedIDOnEmpty", func(t *testing.T) { testMediaDBGeneratedID(t, newRepos(t)) })
 		t.Run("SuppliedIDStoredVerbatim", func(t *testing.T) { testMediaSuppliedID(t, newRepos(t)) })
 		t.Run("DimensionsAltGetMany", func(t *testing.T) { testMediaDimensionsAndAlt(t, newRepos(t)) })
@@ -1128,6 +1130,89 @@ func testMediaSearchFilename(t *testing.T, repos cms.Repositories) {
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("List search %q = %q, want %q", tc.search, got, tc.want)
 		}
+	}
+}
+
+// testMediaSearchPaged walks a search's pages two at a time: every page holds
+// only matches, the matches are each listed once, and the last page has no
+// cursor.
+func testMediaSearchPaged(t *testing.T, repos cms.Repositories) {
+	ctx := context.Background()
+	repo := repos.Media
+	want := map[string]bool{}
+	for i, name := range []string{"logo-a.png", "other-1.png", "LOGO-b.png", "other-2.png", "my-logo.jpg", "logo-c.gif", "other-3.png"} {
+		a, err := media.NewAsset(ids, name, "image/png", 10, suiteBase.Add(time.Duration(i%3)*time.Minute))
+		if err != nil {
+			t.Fatalf("NewAsset: %v", err)
+		}
+		created, err := repo.Create(ctx, a)
+		if err != nil {
+			t.Fatalf("Create %s: %v", name, err)
+		}
+		if listing.MatchesSearch(name, "logo") {
+			want[created.ID] = true
+		}
+	}
+
+	seen := map[string]bool{}
+	cursor := ""
+	for pages := 0; ; pages++ {
+		if pages > len(want) {
+			t.Fatalf("search did not end after %d pages", pages)
+		}
+		page, err := repo.List(ctx, media.AssetQuery{Request: listing.Request{Search: "Logo", Limit: 2, Cursor: cursor}})
+		if err != nil {
+			t.Fatalf("List page %d: %v", pages, err)
+		}
+		for _, a := range page.Items {
+			if !want[a.ID] {
+				t.Errorf("page %d lists %q, which does not match", pages, a.Filename)
+			}
+			if seen[a.ID] {
+				t.Errorf("page %d lists %q again", pages, a.Filename)
+			}
+			seen[a.ID] = true
+		}
+		if !page.HasMore {
+			if page.NextCursor != "" {
+				t.Errorf("last page next_cursor = %q, want none", page.NextCursor)
+			}
+			break
+		}
+		cursor = page.NextCursor
+	}
+	if len(seen) != len(want) {
+		t.Errorf("search listed %d matches, want %d", len(seen), len(want))
+	}
+}
+
+// testMediaCursorEdges: a malformed cursor is sdk.ErrInvalidInput; one for
+// another order field is stale and reads as the first page.
+func testMediaCursorEdges(t *testing.T, repos cms.Repositories) {
+	ctx := context.Background()
+	repo := repos.Media
+	for i := range 3 {
+		a, err := media.NewAsset(ids, "edge-"+strconv.Itoa(i)+".png", "image/png", 10, suiteBase.Add(time.Duration(i)*time.Minute))
+		if err != nil {
+			t.Fatalf("NewAsset: %v", err)
+		}
+		if _, err := repo.Create(ctx, a); err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+	}
+	if _, err := repo.List(ctx, media.AssetQuery{Request: listing.Request{Limit: 2, Cursor: "not-a-cursor!"}}); !errors.Is(err, sdk.ErrInvalidInput) {
+		t.Errorf("List garbage cursor: err = %v, want sdk.ErrInvalidInput", err)
+	}
+	stale, err := listing.EncodeCursor("wrong_field", suiteBase, "whatever")
+	if err != nil {
+		t.Fatalf("EncodeCursor: %v", err)
+	}
+	page, err := repo.List(ctx, media.AssetQuery{Request: listing.Request{Limit: 10, Cursor: stale}})
+	if err != nil {
+		t.Fatalf("List stale cursor: %v", err)
+	}
+	if len(page.Items) != 3 {
+		t.Errorf("stale cursor page = %d items, want 3 (the first page)", len(page.Items))
 	}
 }
 

@@ -87,7 +87,9 @@ test("keyboard only: upload two files and set alt text in place; the image picke
     await page.keyboard.press("Enter");
     await expect(uploadRow(page, name)).toContainText("Saved.");
   }
-  await expect(tile(page, `Red square 1 ${run}`)).toBeVisible();
+  // Library tiles keep the filename; the alt text describes the image, not the file.
+  await expect(tile(page, names[0]!)).toBeVisible();
+  await expect(tile(page, `Red square 1 ${run}`)).toHaveCount(0);
   const listed = (await (await page.request.get(`${API}/media?q=${encodeURIComponent(`keys-one-${run}`)}`)).json()) as { items: { alt: string; width: number }[] };
   expect(listed.items).toHaveLength(1);
   expect(listed.items[0]).toMatchObject({ alt: `Red square 1 ${run}`, width: 3 });
@@ -138,6 +140,27 @@ test("paging: Load more past the first page, and a filename search kept in the U
   await expectNoCspViolations(page);
 });
 
+test("the image picker says when a page held no images, and Load more looks further", async ({ page }, info) => {
+  const run = unique(info);
+  await apiUpload(page, `picker-${run}.png`);
+  const pdf = await page.request.post(API + "/media", { multipart: { file: { name: `picker-${run}.pdf`, mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n") } } });
+  expect(pdf.ok(), await pdf.text()).toBe(true);
+  const entry = await page.request.post(API + "/entries", { data: { type: "showcase", title: `Picker pages ${run}` }, headers: JSON_HEADERS });
+  const { id } = (await entry.json()) as { id: string };
+  await pageMediaBy(page, 1);
+
+  await open(page, `/content/showcase/${id}`);
+  await page.getByRole("button", { name: "Choose image Hero image" }).click();
+  const picker = page.getByRole("dialog", { name: "Choose an image" });
+  await picker.getByLabel("Search filenames").fill(`picker-${run}`);
+  // The newest match is the PDF: the first page holds no image.
+  await expect(picker.getByText("No images here yet. Load more to look further.")).toBeVisible();
+  await picker.getByRole("button", { name: "Load more" }).click();
+  await expect(picker.getByRole("list", { name: "Images" }).getByRole("button")).toHaveCount(1);
+  await expect(picker.getByText("No images here yet.")).toHaveCount(0);
+  await expectNoCspViolations(page);
+});
+
 test("refusals land on their rows: an empty file, non-image bytes named .png (400), a file over the cap (413)", async ({ page }, info) => {
   const run = unique(info);
   const empty = `empty-${run}.png`;
@@ -159,9 +182,11 @@ test("refusals land on their rows: an empty file, non-image bytes named .png (40
   await expect(uploadRow(page, empty)).toContainText("The file is empty.");
   await expect(uploadRow(page, empty).getByRole("button", { name: /Retry/ })).toHaveCount(0);
   await expect(uploadRow(page, fake)).toContainText("Failed");
-  await expect(uploadRow(page, fake)).toContainText(/unsupported file type/);
+  await expect(uploadRow(page, fake)).toContainText(/Couldn't upload the file: unsupported file type/);
+  // The file itself is refused: retrying would send the same bytes.
+  await expect(uploadRow(page, fake).getByRole("button", { name: /Retry/ })).toHaveCount(0);
   await expect(uploadRow(page, big)).toContainText("upload too large", { timeout: 60_000 });
-  await expect(uploadRow(page, big).getByRole("button", { name: `Retry ${big}` })).toBeVisible();
+  await expect(uploadRow(page, big).getByRole("button", { name: /Retry/ })).toHaveCount(0);
   // The queue went on past each failure.
   await expect(uploadRow(page, fine)).toContainText("Uploaded");
   await expect(tile(page, fine)).toBeVisible();
@@ -246,7 +271,7 @@ test("detail: edit alt text, copy the URL (and its fallback), Escape closes only
   await detail.getByLabel("Alt text").fill(alt);
   await detail.getByRole("button", { name: "Save alt text" }).click();
   await expect(detail.getByRole("status").filter({ hasText: "Saved." })).toBeVisible();
-  await expect(tile(page, alt)).toHaveCount(1);
+  await expect(tile(page, name)).toHaveCount(1);
 
   // Copy URL writes the absolute address.
   await page.evaluate(() => {
@@ -286,7 +311,7 @@ test("detail: edit alt text, copy the URL (and its fallback), Escape closes only
   await confirm.getByRole("button", { name: "Delete file" }).click();
   await expect(detail).toBeHidden();
   await expect(heading(page, "Media")).toBeFocused();
-  await expect(tile(page, alt)).toHaveCount(0);
+  await expect(tile(page, name)).toHaveCount(0);
   expect((await page.request.get(`${API}/media/${asset.id}`)).status()).toBe(404);
   // The entry that used it still renders.
   expect((await page.request.get(`/showcase/${slug}`)).status()).toBe(200);
