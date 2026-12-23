@@ -6,13 +6,16 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/content"
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/media"
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/messaging"
+	"github.com/gopernicus/gopernicus/pockets/cms/domain/taxonomy"
 	"github.com/gopernicus/gopernicus/sdk"
+	"github.com/gopernicus/gopernicus/sdk/pkg/list"
 	"github.com/gopernicus/gopernicus/sdk/pkg/web"
 )
 
@@ -179,6 +182,52 @@ func TestTheme_NoViewsMountsNoAdmin(t *testing.T) {
 		if rec := get(t, r, path); rec.Code == http.StatusOK {
 			t.Errorf("GET %s = 200 with no admin views", path)
 		}
+	}
+}
+
+// TestTheme_TagArchiveListsEveryRoutableType: a tag archive asks the store for
+// every routable type (an unroutable one never reaches a public page), and each
+// row links by its own type. With no routable type the archive is empty and
+// the store is not asked.
+func TestTheme_TagArchiveListsEveryRoutableType(t *testing.T) {
+	reg := newTestRegistry()
+	_ = reg.Register(content.ContentType{Slug: "snippet", Singular: "Snippet", Plural: "Snippets", Templates: []string{"default"}})
+	taxo := &fakeTaxo{getSlugFn: func(_ context.Context, kind taxonomy.Kind, slug string) (taxonomy.Term, error) {
+		return taxonomy.Term{ID: "t1", Kind: kind, Slug: slug, Name: "Go"}, nil
+	}}
+	var got []content.EntryQuery
+	entries := &fakeEntrySvc{byTermFn: func(_ context.Context, termID string, q content.EntryQuery) (list.Page[content.Entry], error) {
+		got = append(got, q)
+		return list.Page[content.Entry]{Items: []content.Entry{
+			{ID: "a", Type: "article", Slug: "hello", Title: "Hello", Status: content.StatusPublished},
+			{ID: "p", Type: "page", Slug: "about", Title: "About", Status: content.StatusPublished},
+		}}, nil
+	}}
+	last := &Page{}
+	r := BuildRouter(reg, entries, taxo, &fakeMenuSvc{}, &fakeMediaSvc{}, &fakeContactSvc{}, nil, slog.New(slog.DiscardHandler), WithTheme(recordingTheme{last}, SiteConfig{}))
+	if rec := get(t, r, "/tag/go"); rec.Code != http.StatusOK || last.Kind != PageTaxonomy {
+		t.Fatalf("GET /tag/go = %d kind %q", rec.Code, last.Kind)
+	}
+	if len(got) != 1 || got[0].Type != "" || !slices.Equal(got[0].Types, []string{"article", "page"}) || got[0].Status != content.StatusPublished {
+		t.Fatalf("ListByTerm queries = %+v, want one with Types [article page], published", got)
+	}
+	var hrefs []string
+	for _, e := range last.Items {
+		hrefs = append(hrefs, last.Lookup.URL(e))
+	}
+	if !slices.Equal(hrefs, []string{"/articles/hello", "/about"}) {
+		t.Errorf("row hrefs = %v, want each by its own type", hrefs)
+	}
+
+	unroutable := content.NewRegistry()
+	_ = unroutable.Register(content.ContentType{Slug: "snippet", Singular: "Snippet", Plural: "Snippets", Templates: []string{"default"}})
+	got = nil
+	r = BuildRouter(unroutable, entries, taxo, &fakeMenuSvc{}, &fakeMediaSvc{}, &fakeContactSvc{}, nil, slog.New(slog.DiscardHandler), WithTheme(recordingTheme{last}, SiteConfig{}))
+	if rec := get(t, r, "/tag/go"); rec.Code != http.StatusOK || last.Kind != PageTaxonomy || len(last.Items) != 0 {
+		t.Fatalf("GET /tag/go with no routable type = %d kind %q items %d, want an empty archive", rec.Code, last.Kind, len(last.Items))
+	}
+	if len(got) != 0 {
+		t.Errorf("ListByTerm called %d times with no routable type, want 0", len(got))
 	}
 }
 

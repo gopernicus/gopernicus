@@ -2,6 +2,7 @@ package turso
 
 import (
 	"context"
+	"strings"
 
 	"github.com/gopernicus/gopernicus/sdk"
 
@@ -236,10 +237,18 @@ func (s *EntryStore) List(ctx context.Context, q content.EntryQuery) (list.Page[
 }
 
 // ListByTerm returns a cursor-paginated page of entries matching q that are
-// associated with termID.
+// associated with termID, across q.TermTypes.
 func (s *EntryStore) ListByTerm(ctx context.Context, termID string, q content.EntryQuery) (list.Page[content.Entry], error) {
-	where := "WHERE type = ? AND id IN (SELECT entry_id FROM entry_terms WHERE term_id = ?)"
-	args := []any{q.Type, termID}
+	types, err := q.TermTypes()
+	if err != nil {
+		return list.Page[content.Entry]{}, err
+	}
+	args := make([]any, 0, len(types)+1)
+	for _, t := range types {
+		args = append(args, t)
+	}
+	args = append(args, termID)
+	where := "WHERE type IN (?" + strings.Repeat(", ?", len(types)-1) + ") AND id IN (SELECT entry_id FROM entry_terms WHERE term_id = ?)"
 	return s.listWhere(ctx, where, args, q)
 }
 

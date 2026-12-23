@@ -20,10 +20,6 @@ import (
 // homeEntryLimit caps how many recent entries the home page shows.
 const homeEntryLimit = 5
 
-// archiveType is the content type whose entries taxonomy archives list. v1 is
-// article-only (plan §"Open", resolved 2026-06-22); generalize later.
-const archiveType = "article"
-
 // seoDescriptionMax bounds a derived meta description, in runes.
 const seoDescriptionMax = 160
 
@@ -157,14 +153,25 @@ func (h *PublicHandlers) archive(w http.ResponseWriter, r *http.Request, kind ta
 		h.renderError(w, r, err)
 		return
 	}
-	page, err := h.svc.ListByTerm(r.Context(), term.ID, content.EntryQuery{
-		Type:    archiveType,
-		Status:  content.StatusPublished,
-		Request: list.Request{Cursor: r.URL.Query().Get("cursor")},
-	})
-	if err != nil {
-		h.renderError(w, r, err)
-		return
+	// An archive lists every routable type, so each row has a public link; a
+	// singleton is never routable. With none routable it is simply empty.
+	var types []string
+	for _, ct := range h.registry.Types() {
+		if ct.Routable {
+			types = append(types, ct.Slug)
+		}
+	}
+	var page list.Page[content.Entry]
+	if len(types) > 0 {
+		page, err = h.svc.ListByTerm(r.Context(), term.ID, content.EntryQuery{
+			Types:   types,
+			Status:  content.StatusPublished,
+			Request: list.Request{Cursor: r.URL.Query().Get("cursor")},
+		})
+		if err != nil {
+			h.renderError(w, r, err)
+			return
+		}
 	}
 	p := h.page(r, PageTaxonomy)
 	p.Term, p.Items = term, page.Items

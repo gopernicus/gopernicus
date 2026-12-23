@@ -2,18 +2,38 @@ package content
 
 import (
 	"context"
+	"fmt"
 
+	"github.com/gopernicus/gopernicus/sdk"
 	"github.com/gopernicus/gopernicus/sdk/pkg/list"
 )
 
 // EntryQuery is a type-scoped, optionally status-filtered list query over
 // entries. It embeds the generic cursor Request. Type is required for
 // type-scoped lists (the spine is shared, so an unfiltered list mixes types);
-// an empty Status matches any status.
+// an empty Status matches any status. Types is honoured by ListByTerm only,
+// which takes exactly one of Type and Types (see TermTypes).
 type EntryQuery struct {
-	Type   string // content type slug; required for type-scoped lists
-	Status Status // "" = any status
+	Type   string   // content type slug; required for type-scoped lists
+	Types  []string // ListByTerm only: entries of any of these types
+	Status Status   // "" = any status
 	list.Request
+}
+
+// TermTypes is the type set a ListByTerm over q matches: Types when set, else
+// Type alone. Both set, or neither, is sdk.ErrInvalidInput. Every store
+// resolves its ListByTerm filter through it, so they refuse alike.
+func (q EntryQuery) TermTypes() ([]string, error) {
+	switch {
+	case q.Type != "" && len(q.Types) > 0:
+		return nil, fmt.Errorf("entry query sets both Type and Types: %w", sdk.ErrInvalidInput)
+	case q.Type != "":
+		return []string{q.Type}, nil
+	case len(q.Types) > 0:
+		return q.Types, nil
+	default:
+		return nil, fmt.Errorf("entry query by term needs Type or Types: %w", sdk.ErrInvalidInput)
+	}
 }
 
 // EntryRepository is the single generic port for persisting all content
@@ -51,7 +71,8 @@ type EntryRepository interface {
 	List(ctx context.Context, q EntryQuery) (list.Page[Entry], error)
 
 	// ListByTerm returns a cursor-paginated page of entries matching q that are
-	// associated with termID.
+	// associated with termID, across the types q.TermTypes resolves; a query
+	// setting both Type and Types, or neither, is sdk.ErrInvalidInput.
 	ListByTerm(ctx context.Context, termID string, q EntryQuery) (list.Page[Entry], error)
 
 	// SetTerms replaces the entry's taxonomy associations with termIDs.
