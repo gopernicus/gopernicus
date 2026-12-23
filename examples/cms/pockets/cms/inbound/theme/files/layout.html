@@ -23,7 +23,8 @@
 {{block "content" .}}{{end}}
 </main>
 <footer class="site-footer">
-  <p>{{.Site.Name}} custom theme · powered by the gopernicus CMS pocket</p>
+  {{with .Settings.Fields.String "tagline"}}<p class="site-tagline">{{.}}</p>
+  {{end}}<p>{{.Site.Name}} custom theme · powered by the gopernicus CMS pocket</p>
 </footer>
 </body>
 </html>{{end}}

@@ -51,6 +51,15 @@ var postType = content.ContentType{
 	Slug: "post", Singular: "Post", Plural: "Posts", Routable: true, RoutePrefix: content.RootPrefix,
 }
 
+// settingsType is the site settings singleton every public page carries
+// (cms.Config.SettingsType); the theme's footer shows its tagline.
+var settingsType = content.ContentType{
+	Slug: "settings", Singular: "Site settings", Plural: "Site settings", Singleton: true,
+	Fields: []content.FieldDef{
+		{Key: "tagline", Label: "Tagline", Kind: content.KindText, Help: "One line in the footer of every page"},
+	},
+}
+
 func main() {
 	// The runtime mode comes from the process environment only; .env is loaded
 	// in development and never opened in production. A missing .env is allowed;
@@ -199,7 +208,7 @@ func run(ctx context.Context, log *slog.Logger, mode environment.Mode) error {
 		Views:     cmsViews,  // the admin pages (ui/goth)
 		Theme:     siteTheme, // the public site (host-owned theme)
 		SiteName:  "ACME",
-		Types:     []content.ContentType{postType},
+		Types:     []content.ContentType{postType, settingsType},
 		Blobs:     diskStore,
 		Cache:     cacher.NewMemory(), // in-memory public-page cache; redis later
 		Mailer:    sender,
@@ -207,6 +216,8 @@ func run(ctx context.Context, log *slog.Logger, mode environment.Mode) error {
 		ContactTo: "ops@localhost",
 		// The host's own route beside the site: no entry may take its slug.
 		ReservedSlugs: []string{"healthz"},
+		// Every public page carries the settings entry as Page.Settings.
+		SettingsType: settingsType.Slug,
 		// Demo posture: this host has no identity pocket, so the admin surface is
 		// mounted ungated by acknowledgement — development only, refused in
 		// production. A real host passes an authorizing AdminMiddleware instead.

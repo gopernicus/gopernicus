@@ -115,6 +115,7 @@ export function createClient(options: ClientOptions = {}) {
        */
       publish: (entryId: string, expected?: string) =>
         call<Entry>("POST", `/entries/${id(entryId)}/publish`, tokenBody(expected)),
+      /** Returns the entry to draft. A singleton's is refused with a 400 (contract 0.9). */
       unpublish: (entryId: string) => call<Entry>("POST", `/entries/${id(entryId)}/unpublish`),
     },
 
@@ -147,7 +148,14 @@ export function createClient(options: ClientOptions = {}) {
     },
 
     singletons: {
+      /** The singleton's one entry; a 404 before it is first saved. */
       get: (type: string) => get<Entry>(`/singletons/${id(type)}`),
+      /**
+       * Creates the singleton (201), or without a working copy replaces it
+       * live (200). With a working copy it is create-only (contract 0.9): once
+       * the entry exists it rejects with a 409, code "already_exists", and
+       * edits go through drafts.save and entries.publish.
+       */
       save: (type: string, input: EntryInput) => call<Entry>("PUT", `/singletons/${id(type)}`, input),
     },
 

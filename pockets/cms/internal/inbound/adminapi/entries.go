@@ -410,8 +410,11 @@ func (h *handlers) getSingleton(w http.ResponseWriter, r *http.Request) {
 }
 
 // putSingleton answers PUT singletons/{type}: it creates the singleton on
-// first save (201) and replaces it after (200). A blank title takes the
-// type's singular name.
+// first save (201). After that, without a working copy it replaces it live
+// (200); with one it answers 409 code "already_exists", since a live edit
+// with no draft token would be overwritten by the next draft publish, so the
+// editor saves through entries/{id}/draft and publishes. A blank title takes
+// the type's singular name.
 func (h *handlers) putSingleton(w http.ResponseWriter, r *http.Request) {
 	ct, ok := h.registry.Type(r.PathValue("type"))
 	if !ok || !ct.Singleton {
@@ -446,6 +449,8 @@ func (h *handlers) putSingleton(w http.ResponseWriter, r *http.Request) {
 		h.respondEntry(w, r, e.ID, http.StatusCreated)
 	case err != nil:
 		respondError(w, err)
+	case h.entries.HasWorkingCopy():
+		web.RespondJSONError(w, web.ErrConflict("the singleton exists; edit its draft and publish it"))
 	default:
 		if _, err := h.entries.Edit(r.Context(), current.ID, in); err != nil {
 			respondError(w, err)

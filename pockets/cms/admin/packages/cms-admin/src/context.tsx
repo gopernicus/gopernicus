@@ -39,9 +39,14 @@ export function useAdmin(): AdminContextValue {
   return v;
 }
 
-/** The content types the entry screens edit: singletons open in their own screen (later). */
+/** The content types the entry screens edit: singletons open in the settings screen. */
 export function editableType(schema: Schema, slug: string): ContentType | undefined {
   return schema.types.find((t) => t.slug === slug && !t.singleton);
+}
+
+/** The singleton types the settings screen edits. */
+export function settingsType(schema: Schema, slug: string): ContentType | undefined {
+  return schema.types.find((t) => t.slug === slug && t.singleton);
 }
 
 /**

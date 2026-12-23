@@ -71,6 +71,39 @@ func TestRegister_SettingsTypeMustBeASingleton(t *testing.T) {
 	}
 }
 
+// TestRegister_UnreadSingletonWarns: a singleton no SettingsType reads is
+// editable but never reaches a page, so Register warns and still succeeds.
+func TestRegister_UnreadSingletonWarns(t *testing.T) {
+	var got ThemeSchema
+	settings := content.ContentType{Slug: "settings", Singular: "Settings", Plural: "Settings", Singleton: true}
+	footer := content.ContentType{Slug: "footer", Singular: "Footer", Plural: "Footers", Singleton: true}
+	for _, tc := range []struct {
+		name, settingsType string
+		wantUnread         []string
+	}{
+		{"none read", "", []string{"settings", "footer"}},
+		{"one read", "settings", []string{"footer"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			log, buf := captureLog()
+			err := Register(pockets.Mount{Router: newRecordingRegistrar(), Logger: log}, Repositories{}, Config{
+				Theme: checkTheme{got: &got}, Types: []content.ContentType{settings, footer}, SettingsType: tc.settingsType})
+			if err != nil {
+				t.Fatalf("Register: %v", err)
+			}
+			out := buf.String()
+			if n := strings.Count(out, "no page reads it"); n != len(tc.wantUnread) {
+				t.Errorf("unread-singleton warnings = %d, want %d: %s", n, len(tc.wantUnread), out)
+			}
+			for _, slug := range tc.wantUnread {
+				if !strings.Contains(out, "type="+slug+" ") {
+					t.Errorf("no warning names %q: %s", slug, out)
+				}
+			}
+		})
+	}
+}
+
 // adminAPIRoutes is the admin JSON API's route set.
 var adminAPIRoutes = []string{
 	"GET /admin/api/schema",

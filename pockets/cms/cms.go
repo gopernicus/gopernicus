@@ -283,6 +283,13 @@ func Register(m pockets.Mount, repos Repositories, cfg Config) error {
 			return fmt.Errorf("cms: Config.SettingsType %q is not a registered singleton type: %w", cfg.SettingsType, sdk.ErrInvalidInput)
 		}
 	}
+	if m.Logger != nil {
+		for _, t := range registry.Types() {
+			if t.Singleton && t.Slug != cfg.SettingsType {
+				m.Logger.Warn("cms: singleton type is editable but no page reads it — set Config.SettingsType to it, or the theme never sees its fields", "type", t.Slug, "settings_type", cfg.SettingsType)
+			}
+		}
+	}
 	reserved, err := reservedSlugs(cfg, registry)
 	if err != nil {
 		return err
