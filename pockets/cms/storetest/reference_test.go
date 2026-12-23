@@ -326,11 +326,15 @@ func (r refEntries) Delete(_ context.Context, id string) error {
 }
 
 func (r refEntries) List(_ context.Context, q content.EntryQuery) (list.Page[content.Entry], error) {
+	typ, err := q.ListType()
+	if err != nil {
+		return list.Page[content.Entry]{}, err
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	var all []content.Entry
 	for _, e := range r.entries {
-		if e.Type == q.Type && (q.Status == "" || e.Status == q.Status) && list.MatchesSearch(e.Title, q.Search) {
+		if e.Type == typ && (q.Status == "" || e.Status == q.Status) && list.MatchesSearch(e.Title, q.Search) {
 			all = append(all, e)
 		}
 	}
@@ -338,11 +342,15 @@ func (r refEntries) List(_ context.Context, q content.EntryQuery) (list.Page[con
 }
 
 func (r refEntries) ListByTerm(_ context.Context, termID string, q content.EntryQuery) (list.Page[content.Entry], error) {
+	types, err := q.TermTypes()
+	if err != nil {
+		return list.Page[content.Entry]{}, err
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	var matched []content.Entry
 	for id, e := range r.entries {
-		if e.Type != q.Type || (q.Status != "" && e.Status != q.Status) || !list.MatchesSearch(e.Title, q.Search) {
+		if !slices.Contains(types, e.Type) || (q.Status != "" && e.Status != q.Status) || !list.MatchesSearch(e.Title, q.Search) {
 			continue
 		}
 		for _, tid := range r.entryTerms[id] {

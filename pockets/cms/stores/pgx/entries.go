@@ -249,24 +249,36 @@ func (s *EntryStore) Delete(ctx context.Context, id string) error {
 // List returns a page of entries matching q, in the resolved order (default
 // created_at DESC, id DESC).
 func (s *EntryStore) List(ctx context.Context, q content.EntryQuery) (list.Page[content.Entry], error) {
-	where, args := s.entryFilter(q, "")
+	typ, err := q.ListType()
+	if err != nil {
+		return list.Page[content.Entry]{}, err
+	}
+	where, args := s.entryFilter(" WHERE type = @type", pgx.NamedArgs{"type": typ}, q, "")
 	return s.listPage(ctx, where, args, q.Request)
 }
 
 // ListByTerm returns a page of entries matching q that are associated with
-// termID, in the resolved order.
+// termID, across q.TermTypes, in the resolved order.
+// Over a type set, term_id (idx_entry_terms_term) drives the plan, so the sort
+// is bounded by one term's entries; 0019 (type, created_at, id) stays as is.
 func (s *EntryStore) ListByTerm(ctx context.Context, termID string, q content.EntryQuery) (list.Page[content.Entry], error) {
-	where, args := s.entryFilter(q, termID)
+	types, err := q.TermTypes()
+	if err != nil {
+		return list.Page[content.Entry]{}, err
+	}
+	pred, args := " WHERE type = ANY(@types::text[])", pgx.NamedArgs{"types": types}
+	if len(types) == 1 {
+		pred, args = " WHERE type = @type", pgx.NamedArgs{"type": types[0]}
+	}
+	where, args := s.entryFilter(pred, args, q, termID)
 	return s.listPage(ctx, where, args, q.Request)
 }
 
-// entryFilter composes the type, optional term, and optional status filters into
-// a parameterized WHERE fragment and its NamedArgs — never string concatenation
-// of values. The list helper's keyset builder appends its predicate with AND;
+// entryFilter appends the optional term and status filters to the type
+// predicate where (whose args seed args) — never string concatenation of
+// values. The list helper's keyset builder appends its predicate with AND;
 // the count wrap reuses the same fragment and args.
-func (s *EntryStore) entryFilter(q content.EntryQuery, termID string) (string, pgx.NamedArgs) {
-	where := " WHERE type = @type"
-	args := pgx.NamedArgs{"type": q.Type}
+func (s *EntryStore) entryFilter(where string, args pgx.NamedArgs, q content.EntryQuery, termID string) (string, pgx.NamedArgs) {
 	if termID != "" {
 		where += " AND id IN (SELECT entry_id FROM " + s.table(entryTermsTable) + " WHERE term_id = @term_id)"
 		args["term_id"] = termID

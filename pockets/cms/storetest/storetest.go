@@ -85,6 +85,17 @@ func Run(t *testing.T, newRepos func(t *testing.T) cms.Repositories) {
 				seedFamilyEntriesByTerm,
 			)
 		})
+		t.Run("ByTermTypes", func(t *testing.T) {
+			runEntriesPagedFamily(t, newRepos,
+				func(repos cms.Repositories, ctx context.Context, req listing.Request) (listing.Page[content.Entry], error) {
+					return repos.Entries.ListByTerm(ctx, "term-fam", content.EntryQuery{Types: []string{"article", "post"}, Request: req})
+				},
+				seedFamilyEntriesByTermTypes,
+			)
+		})
+		t.Run("ByTermTypesMixedAndRefusals", func(t *testing.T) { testEntriesByTermTypes(t, newRepos(t)) })
+		t.Run("ByTermTypesPublishedCount", func(t *testing.T) { testEntriesByTermTypesPublished(t, newRepos(t)) })
+		t.Run("ListRefusesTypes", func(t *testing.T) { testEntriesListRefusesTypes(t, newRepos(t)) })
 	})
 
 	t.Run("Terms", func(t *testing.T) {
@@ -430,6 +441,106 @@ func testEntriesTerms(t *testing.T, repos cms.Repositories) {
 	}
 	if len(page.Items) != 0 {
 		t.Errorf("ListByTerm after entry delete = %d items, want 0 (association should cascade)", len(page.Items))
+	}
+}
+
+// testEntriesByTermTypes pins ListByTerm over a type set: entries of every
+// listed type, newest first across types; an unlisted type is excluded; and a
+// query setting both Type and Types, or neither, is refused.
+func testEntriesByTermTypes(t *testing.T, repos cms.Repositories) {
+	ctx := context.Background()
+	entries := repos.Entries
+	seed := []content.Entry{
+		newEntry("mix-a", "article", "mix-a", "Mix A", content.StatusPublished, suiteBase.Add(1*time.Minute)),
+		newEntry("mix-p", "post", "mix-p", "Mix P", content.StatusPublished, suiteBase.Add(3*time.Minute)),
+		newEntry("mix-g", "page", "mix-g", "Mix G", content.StatusPublished, suiteBase.Add(2*time.Minute)),
+		newEntry("mix-s", "snippet", "mix-s", "Mix S", content.StatusPublished, suiteBase.Add(4*time.Minute)),
+	}
+	for _, e := range seed {
+		if _, err := entries.Create(ctx, e); err != nil {
+			t.Fatalf("Create %s: %v", e.ID, err)
+		}
+		if err := entries.SetTerms(ctx, e.ID, []string{"term-mix"}); err != nil {
+			t.Fatalf("SetTerms %s: %v", e.ID, err)
+		}
+	}
+
+	page, err := entries.ListByTerm(ctx, "term-mix", content.EntryQuery{Types: []string{"article", "post", "page"}, Request: listing.Request{Limit: 10}})
+	if err != nil {
+		t.Fatalf("ListByTerm(Types): %v", err)
+	}
+	if got, want := entryIDsOf(page.Items), []string{"mix-p", "mix-g", "mix-a"}; !equalStrings(got, want) {
+		t.Errorf("ListByTerm(Types) = %v, want %v (newest first across types, snippet excluded)", got, want)
+	}
+
+	page, err = entries.ListByTerm(ctx, "term-mix", content.EntryQuery{Type: "post", Request: listing.Request{Limit: 10}})
+	if err != nil {
+		t.Fatalf("ListByTerm(Type): %v", err)
+	}
+	if got, want := entryIDsOf(page.Items), []string{"mix-p"}; !equalStrings(got, want) {
+		t.Errorf("ListByTerm(Type post) = %v, want %v", got, want)
+	}
+
+	for name, q := range map[string]content.EntryQuery{
+		"both":    {Type: "article", Types: []string{"post"}},
+		"neither": {},
+	} {
+		if _, err := entries.ListByTerm(ctx, "term-mix", q); !errors.Is(err, sdk.ErrInvalidInput) {
+			t.Errorf("ListByTerm(%s Type/Types) err = %v, want sdk.ErrInvalidInput", name, err)
+		}
+	}
+}
+
+// testEntriesByTermTypesPublished pins Types with Status: under one term,
+// drafts and published entries of two types list only the published rows,
+// and the requested Total counts only them.
+func testEntriesByTermTypesPublished(t *testing.T, repos cms.Repositories) {
+	ctx := context.Background()
+	entries := repos.Entries
+	seed := []content.Entry{
+		newEntry("pub-a", "article", "pub-a", "Pub A", content.StatusPublished, suiteBase.Add(1*time.Minute)),
+		newEntry("pub-p", "post", "pub-p", "Pub P", content.StatusPublished, suiteBase.Add(2*time.Minute)),
+		newEntry("drf-a", "article", "drf-a", "Draft A", content.StatusDraft, suiteBase.Add(3*time.Minute)),
+		newEntry("drf-p", "post", "drf-p", "Draft P", content.StatusDraft, suiteBase.Add(4*time.Minute)),
+	}
+	for _, e := range seed {
+		if _, err := entries.Create(ctx, e); err != nil {
+			t.Fatalf("Create %s: %v", e.ID, err)
+		}
+		if err := entries.SetTerms(ctx, e.ID, []string{"term-pub"}); err != nil {
+			t.Fatalf("SetTerms %s: %v", e.ID, err)
+		}
+	}
+	page, err := entries.ListByTerm(ctx, "term-pub", content.EntryQuery{
+		Types:   []string{"article", "post"},
+		Status:  content.StatusPublished,
+		Request: listing.Request{Limit: 10, WithCount: true},
+	})
+	if err != nil {
+		t.Fatalf("ListByTerm(Types, published): %v", err)
+	}
+	if got, want := entryIDsOf(page.Items), []string{"pub-p", "pub-a"}; !equalStrings(got, want) {
+		t.Errorf("ListByTerm(Types, published) = %v, want %v", got, want)
+	}
+	if page.Total == nil || *page.Total != 2 {
+		t.Errorf("ListByTerm(Types, published) Total = %v, want 2", page.Total)
+	}
+}
+
+// testEntriesListRefusesTypes: Types is for ListByTerm only, so a List query
+// setting it is refused rather than silently ignored.
+func testEntriesListRefusesTypes(t *testing.T, repos cms.Repositories) {
+	ctx := context.Background()
+	if _, err := repos.Entries.Create(ctx, newEntry("lt-a", "article", "lt-a", "LT A", content.StatusPublished, suiteBase)); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	for name, q := range map[string]content.EntryQuery{
+		"types":          {Types: []string{"article"}},
+		"type and types": {Type: "article", Types: []string{"article"}},
+	} {
+		if _, err := repos.Entries.List(ctx, q); !errors.Is(err, sdk.ErrInvalidInput) {
+			t.Errorf("List(%s) err = %v, want sdk.ErrInvalidInput", name, err)
+		}
 	}
 }
 
@@ -1747,6 +1858,47 @@ func seedFamilyEntries(t *testing.T, repos cms.Repositories) ([]content.Entry, i
 	other := newEntry("fam-other", "page", "fam-other-slug", "Other", content.StatusDraft, suiteBase)
 	if _, err := repo.Create(ctx, other); err != nil {
 		t.Fatalf("Create(foreign): %v", err)
+	}
+	return created, len(created)
+}
+
+// seedFamilyEntriesByTermTypes creates six entries associated with term-fam,
+// alternating article and post, for the type-set ListByTerm family: the
+// same-created_at pair straddles the two types, so pages cross a type boundary
+// on the id tiebreak. A page entry under the same term (an unlisted type) and
+// an article under another term must not be listed or counted.
+func seedFamilyEntriesByTermTypes(t *testing.T, repos cms.Repositories) ([]content.Entry, int) {
+	t.Helper()
+	ctx := context.Background()
+	repo := repos.Entries
+	created := make([]content.Entry, 0, len(familyMinutes))
+	for i, m := range familyMinutes {
+		typ := "article"
+		if i%2 == 1 {
+			typ = "post"
+		}
+		e := newEntry(entryID("famy", i), typ, slugFor("famy", i), "Family Types Entry", content.StatusDraft, suiteBase.Add(time.Duration(m)*time.Minute))
+		c, err := repo.Create(ctx, e)
+		if err != nil {
+			t.Fatalf("Create %s: %v", e.ID, err)
+		}
+		if err := repo.SetTerms(ctx, e.ID, []string{"term-fam"}); err != nil {
+			t.Fatalf("SetTerms %s: %v", e.ID, err)
+		}
+		created = append(created, c)
+	}
+	foreign := []struct{ id, typ, term string }{
+		{"famy-page", "page", "term-fam"},
+		{"famy-other", "article", "term-other"},
+	}
+	for i, f := range foreign {
+		e := newEntry(f.id, f.typ, f.id+"-slug", "Foreign Types Entry", content.StatusDraft, suiteBase.Add(time.Duration(i)*time.Minute))
+		if _, err := repo.Create(ctx, e); err != nil {
+			t.Fatalf("Create(foreign %s): %v", f.id, err)
+		}
+		if err := repo.SetTerms(ctx, e.ID, []string{f.term}); err != nil {
+			t.Fatalf("SetTerms(foreign %s): %v", f.id, err)
+		}
 	}
 	return created, len(created)
 }
