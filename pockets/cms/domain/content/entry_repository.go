@@ -3,6 +3,7 @@ package content
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/gopernicus/gopernicus/sdk"
 	"github.com/gopernicus/gopernicus/sdk/pkg/list"
@@ -20,9 +21,20 @@ type EntryQuery struct {
 	list.Request
 }
 
+// ListType is the type a List over q matches: Type, as before (an empty Type
+// matches no entry). Types is for ListByTerm only, so a List query setting it
+// is sdk.ErrInvalidInput. Every store resolves its List filter through it.
+func (q EntryQuery) ListType() (string, error) {
+	if len(q.Types) > 0 {
+		return "", fmt.Errorf("entry query sets Types, which only ListByTerm honours: %w", sdk.ErrInvalidInput)
+	}
+	return q.Type, nil
+}
+
 // TermTypes is the type set a ListByTerm over q matches: Types when set, else
-// Type alone. Both set, or neither, is sdk.ErrInvalidInput. Every store
-// resolves its ListByTerm filter through it, so they refuse alike.
+// Type alone. Both set, neither, or a blank element in Types is
+// sdk.ErrInvalidInput. A duplicate element is allowed and matches as one.
+// Every store resolves its ListByTerm filter through it, so they refuse alike.
 func (q EntryQuery) TermTypes() ([]string, error) {
 	switch {
 	case q.Type != "" && len(q.Types) > 0:
@@ -30,6 +42,9 @@ func (q EntryQuery) TermTypes() ([]string, error) {
 	case q.Type != "":
 		return []string{q.Type}, nil
 	case len(q.Types) > 0:
+		if slices.Contains(q.Types, "") {
+			return nil, fmt.Errorf("entry query Types holds a blank type: %w", sdk.ErrInvalidInput)
+		}
 		return q.Types, nil
 	default:
 		return nil, fmt.Errorf("entry query by term needs Type or Types: %w", sdk.ErrInvalidInput)
@@ -67,7 +82,8 @@ type EntryRepository interface {
 	// sdk.ErrNotFound.
 	Delete(ctx context.Context, id string) error
 
-	// List returns a cursor-paginated page of entries matching q.
+	// List returns a cursor-paginated page of entries of q.Type matching q; a
+	// query setting Types is sdk.ErrInvalidInput (see ListType).
 	List(ctx context.Context, q EntryQuery) (list.Page[Entry], error)
 
 	// ListByTerm returns a cursor-paginated page of entries matching q that are

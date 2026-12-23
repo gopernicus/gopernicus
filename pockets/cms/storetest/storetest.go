@@ -94,6 +94,8 @@ func Run(t *testing.T, newRepos func(t *testing.T) cms.Repositories) {
 			)
 		})
 		t.Run("ByTermTypesMixedAndRefusals", func(t *testing.T) { testEntriesByTermTypes(t, newRepos(t)) })
+		t.Run("ByTermTypesPublishedCount", func(t *testing.T) { testEntriesByTermTypesPublished(t, newRepos(t)) })
+		t.Run("ListRefusesTypes", func(t *testing.T) { testEntriesListRefusesTypes(t, newRepos(t)) })
 	})
 
 	t.Run("Terms", func(t *testing.T) {
@@ -485,6 +487,59 @@ func testEntriesByTermTypes(t *testing.T, repos cms.Repositories) {
 	} {
 		if _, err := entries.ListByTerm(ctx, "term-mix", q); !errors.Is(err, sdk.ErrInvalidInput) {
 			t.Errorf("ListByTerm(%s Type/Types) err = %v, want sdk.ErrInvalidInput", name, err)
+		}
+	}
+}
+
+// testEntriesByTermTypesPublished pins Types with Status: under one term,
+// drafts and published entries of two types list only the published rows,
+// and the requested Total counts only them.
+func testEntriesByTermTypesPublished(t *testing.T, repos cms.Repositories) {
+	ctx := context.Background()
+	entries := repos.Entries
+	seed := []content.Entry{
+		newEntry("pub-a", "article", "pub-a", "Pub A", content.StatusPublished, suiteBase.Add(1*time.Minute)),
+		newEntry("pub-p", "post", "pub-p", "Pub P", content.StatusPublished, suiteBase.Add(2*time.Minute)),
+		newEntry("drf-a", "article", "drf-a", "Draft A", content.StatusDraft, suiteBase.Add(3*time.Minute)),
+		newEntry("drf-p", "post", "drf-p", "Draft P", content.StatusDraft, suiteBase.Add(4*time.Minute)),
+	}
+	for _, e := range seed {
+		if _, err := entries.Create(ctx, e); err != nil {
+			t.Fatalf("Create %s: %v", e.ID, err)
+		}
+		if err := entries.SetTerms(ctx, e.ID, []string{"term-pub"}); err != nil {
+			t.Fatalf("SetTerms %s: %v", e.ID, err)
+		}
+	}
+	page, err := entries.ListByTerm(ctx, "term-pub", content.EntryQuery{
+		Types:   []string{"article", "post"},
+		Status:  content.StatusPublished,
+		Request: listing.Request{Limit: 10, WithCount: true},
+	})
+	if err != nil {
+		t.Fatalf("ListByTerm(Types, published): %v", err)
+	}
+	if got, want := entryIDsOf(page.Items), []string{"pub-p", "pub-a"}; !equalStrings(got, want) {
+		t.Errorf("ListByTerm(Types, published) = %v, want %v", got, want)
+	}
+	if page.Total == nil || *page.Total != 2 {
+		t.Errorf("ListByTerm(Types, published) Total = %v, want 2", page.Total)
+	}
+}
+
+// testEntriesListRefusesTypes: Types is for ListByTerm only, so a List query
+// setting it is refused rather than silently ignored.
+func testEntriesListRefusesTypes(t *testing.T, repos cms.Repositories) {
+	ctx := context.Background()
+	if _, err := repos.Entries.Create(ctx, newEntry("lt-a", "article", "lt-a", "LT A", content.StatusPublished, suiteBase)); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	for name, q := range map[string]content.EntryQuery{
+		"types":          {Types: []string{"article"}},
+		"type and types": {Type: "article", Types: []string{"article"}},
+	} {
+		if _, err := repos.Entries.List(ctx, q); !errors.Is(err, sdk.ErrInvalidInput) {
+			t.Errorf("List(%s) err = %v, want sdk.ErrInvalidInput", name, err)
 		}
 	}
 }

@@ -231,13 +231,19 @@ func (s *EntryStore) Delete(ctx context.Context, id string) error {
 // List returns a cursor-paginated page of entries matching q, ordered by
 // (created_at, id) descending.
 func (s *EntryStore) List(ctx context.Context, q content.EntryQuery) (list.Page[content.Entry], error) {
+	typ, err := q.ListType()
+	if err != nil {
+		return list.Page[content.Entry]{}, err
+	}
 	where := "WHERE type = ?"
-	args := []any{q.Type}
+	args := []any{typ}
 	return s.listWhere(ctx, where, args, q)
 }
 
 // ListByTerm returns a cursor-paginated page of entries matching q that are
 // associated with termID, across q.TermTypes.
+// Over a type set, term_id (idx_entry_terms_term) drives the plan, so the sort
+// is bounded by one term's entries; 0019 (type, created_at, id) stays as is.
 func (s *EntryStore) ListByTerm(ctx context.Context, termID string, q content.EntryQuery) (list.Page[content.Entry], error) {
 	types, err := q.TermTypes()
 	if err != nil {

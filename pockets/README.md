@@ -258,8 +258,9 @@ contract:
    types with no `RoutePrefix`, and any type with `RoutePrefix: "/"`; any
    number of them, since slugs are unique across every type), plus a fixed
    `GET /{$}` home and `GET /tag/{slug}`, a tag archive listing the tag's
-   published entries of every routable type, newest first. Never a wildcard `/{prefix}/{slug}`, which could conflict
-   with a host pattern such as `GET /api/{path...}` and panic the mux. No entry
+   published entries of every routable type, newest first. Never a wildcard
+   `/{prefix}/{slug}`, which could conflict with a host pattern such as
+   `GET /api/{path...}` and panic the mux. No entry
    of any type may take a reserved slug: the admin path's first segment,
    `media`, `tag`, `menu`, `api`, `contact`, the goth admin's
    segments (each type's `AdminBase()`, `terms`, `menus`, `menu-items`,

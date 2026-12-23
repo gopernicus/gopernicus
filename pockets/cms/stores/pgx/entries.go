@@ -249,18 +249,28 @@ func (s *EntryStore) Delete(ctx context.Context, id string) error {
 // List returns a page of entries matching q, in the resolved order (default
 // created_at DESC, id DESC).
 func (s *EntryStore) List(ctx context.Context, q content.EntryQuery) (list.Page[content.Entry], error) {
-	where, args := s.entryFilter(" WHERE type = @type", pgx.NamedArgs{"type": q.Type}, q, "")
+	typ, err := q.ListType()
+	if err != nil {
+		return list.Page[content.Entry]{}, err
+	}
+	where, args := s.entryFilter(" WHERE type = @type", pgx.NamedArgs{"type": typ}, q, "")
 	return s.listPage(ctx, where, args, q.Request)
 }
 
 // ListByTerm returns a page of entries matching q that are associated with
 // termID, across q.TermTypes, in the resolved order.
+// Over a type set, term_id (idx_entry_terms_term) drives the plan, so the sort
+// is bounded by one term's entries; 0019 (type, created_at, id) stays as is.
 func (s *EntryStore) ListByTerm(ctx context.Context, termID string, q content.EntryQuery) (list.Page[content.Entry], error) {
 	types, err := q.TermTypes()
 	if err != nil {
 		return list.Page[content.Entry]{}, err
 	}
-	where, args := s.entryFilter(" WHERE type = ANY(@types::text[])", pgx.NamedArgs{"types": types}, q, termID)
+	pred, args := " WHERE type = ANY(@types::text[])", pgx.NamedArgs{"types": types}
+	if len(types) == 1 {
+		pred, args = " WHERE type = @type", pgx.NamedArgs{"type": types[0]}
+	}
+	where, args := s.entryFilter(pred, args, q, termID)
 	return s.listPage(ctx, where, args, q.Request)
 }
 
