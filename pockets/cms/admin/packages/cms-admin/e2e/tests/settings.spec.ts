@@ -159,6 +159,33 @@ test("settings: a second tab's edit raises the stale dialog, which loads the lat
   await expectNoCspViolations(page);
 });
 
+test("settings: published elsewhere before this tab's first Publish, the typed values show before Load the latest", async ({ page }, info) => {
+  const run = unique(info);
+  await deleteSettings(page);
+  await open(page, SETTINGS);
+  const form = page.getByRole("form", { name: "Site settings" });
+  await form.getByLabel("Tagline").fill(`Mine ${run}`);
+
+  // Another editor creates them first.
+  const put = await page.request.put(`${API}/singletons/settings`, { data: { title: "", status: "published", fields: { tagline: `Theirs ${run}` } }, headers: JSON_HEADERS });
+  expect(put.status(), await put.text()).toBe(201);
+
+  await page.getByRole("button", { name: "Publish", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "The site settings were published in another tab or by another editor." });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("textbox", { name: "Tagline" })).toHaveValue(`Mine ${run}`);
+  await expect(dialog.getByRole("textbox", { name: "Tagline" })).toBeFocused();
+  await expectAxeClean(page);
+  // Escape keeps the way back in place.
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(page.locator(".gp-editor__stale")).toContainText("This tab's changes aren't being saved.");
+  await page.locator(".gp-editor__stale").getByRole("button", { name: "Load the latest" }).click();
+  await expect(form.getByLabel("Tagline")).toHaveValue(`Theirs ${run}`);
+  await expect(page.getByTestId("editor-state")).toHaveText("Live and up to date");
+  await expectNoCspViolations(page);
+});
+
 test("settings: keyboard only, edit and publish", async ({ page, browserName }, info) => {
   // macOS WebKit, like Safari by default, moves Tab only between form fields;
   // Option+Tab reaches links and buttons.
@@ -179,10 +206,18 @@ test("settings: keyboard only, edit and publish", async ({ page, browserName }, 
   await expect(heading(page, "Site settings")).toBeFocused();
   await tabTo(page.getByLabel("Tagline"));
   await page.keyboard.type(`Keys ${run}`);
+  // Enter in a field never publishes; only the button does.
+  await page.keyboard.press("Enter");
+  await expect(page.getByLabel("Tagline")).toBeFocused();
+  expect((await page.request.get(`${API}/singletons/settings`)).status()).toBe(404);
+  await tabTo(page.getByRole("button", { name: "Publish", exact: true }));
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("editor-state")).toHaveText(/^Published at /);
+  // The create form is gone; focus lands on the first field, not the page.
+  await expect(page.getByLabel("Tagline")).toBeFocused();
 
-  // Tab into a filled field selects its text; ArrowRight keeps it, caret at the end.
+  // Focus moved into a filled field selects its text; ArrowRight keeps it, caret at the end.
+  await page.keyboard.press(`Shift+${tab}`);
   await tabTo(page.getByLabel("Tagline"));
   await expect(page.getByLabel("Tagline")).toHaveValue(`Keys ${run}`);
   await page.keyboard.press("ArrowRight");

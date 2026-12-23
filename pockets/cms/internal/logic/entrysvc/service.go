@@ -283,8 +283,8 @@ func (s *Service) PublishIfUnchanged(ctx context.Context, id string, expected ti
 }
 
 // Unpublish loads the entry, returns it to draft, and persists it. A
-// singleton (site settings) is sdk.ErrInvalidInput: it has no unpublished
-// state.
+// singleton (site settings) is refused with sdk.ErrInvalidInput: public reads
+// ignore a singleton's status, so unpublishing it would hide nothing.
 func (s *Service) Unpublish(ctx context.Context, id string) (content.Entry, error) {
 	e, err := s.entries.Get(ctx, id)
 	if err != nil {

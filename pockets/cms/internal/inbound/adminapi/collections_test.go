@@ -348,6 +348,10 @@ func TestSingletons(t *testing.T) {
 	if code := call(t, h, "GET", Prefix+"/singletons/settings", "", &got); code != http.StatusOK || string(got.Fields["tagline"]) != `"Neighbours first"` {
 		t.Fatalf("refused PUT changed the entry: %d %+v", code, got)
 	}
+	// The body is checked first: a bad one is 400, not the 409.
+	if code := call(t, h, "PUT", Prefix+"/singletons/settings", `{"fields":{"nope":"x"}}`, nil); code != http.StatusBadRequest {
+		t.Errorf("bad body to the existing singleton = %d, want 400", code)
+	}
 	var d draftJSON
 	if code := call(t, h, "PUT", Prefix+"/entries/"+first.ID+"/draft", `{"title":"Settings","fields":{"tagline":"Everyone eats"}}`, &d); code != http.StatusOK {
 		t.Fatalf("PUT draft = %d", code)
@@ -361,6 +365,37 @@ func TestSingletons(t *testing.T) {
 	}
 	if call(t, h, "GET", Prefix+"/singletons/settings", "", &got); got.Status != "published" {
 		t.Errorf("refused unpublish changed the status to %q", got.Status)
+	}
+}
+
+// unseenSingleton is an entry store whose slug lookups miss, so two first
+// PUTs both reach Create, as two racing tabs do: the store's unique slug (the
+// idx_entries_slug index on the real stores) refuses the loser.
+type unseenSingleton struct{ *memEntries }
+
+func (unseenSingleton) GetBySlug(context.Context, string) (content.Entry, error) {
+	return content.Entry{}, sdk.ErrNotFound
+}
+
+// TestSingletonFirstPutRace: the loser of two concurrent first PUTs answers
+// 409 already_exists, the code the settings screen reads as "created
+// elsewhere".
+func TestSingletonFirstPutRace(t *testing.T) {
+	reg := content.NewRegistry()
+	if err := reg.Register(settings); err != nil {
+		t.Fatal(err)
+	}
+	store := unseenSingleton{&memEntries{byID: map[string]content.Entry{}, terms: map[string][]string{}}}
+	svc := entrysvc.NewService(store, reg, sdk.NewIDGenerator(sdk.UUIDv7()), nil)
+	f := newFakes()
+	h := web.NewWebHandler()
+	Mount(h, Deps{Registry: reg, Entries: svc, Terms: f, Menus: f, Media: f, Inquiries: f}, nil)
+	if code := call(t, h, "PUT", Prefix+"/singletons/settings", `{"status":"published"}`, nil); code != http.StatusCreated {
+		t.Fatalf("winner = %d, want 201", code)
+	}
+	var lost web.Error
+	if code := call(t, h, "PUT", Prefix+"/singletons/settings", `{"status":"published"}`, &lost); code != http.StatusConflict || lost.Code != "already_exists" {
+		t.Errorf("loser = %d %+v, want 409 already_exists", code, lost)
 	}
 }
 

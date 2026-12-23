@@ -411,10 +411,12 @@ func (h *handlers) getSingleton(w http.ResponseWriter, r *http.Request) {
 
 // putSingleton answers PUT singletons/{type}: it creates the singleton on
 // first save (201). After that, without a working copy it replaces it live
-// (200); with one it answers 409 code "already_exists", since a live edit
-// with no draft token would be overwritten by the next draft publish, so the
-// editor saves through entries/{id}/draft and publishes. A blank title takes
-// the type's singular name.
+// (200); with one it answers 409 code "already_exists" and no longer edits
+// live, and the stock admin's settings screen edits through the draft and
+// publish routes only. PUT entries/{id} still edits any entry live,
+// singletons included. The body is decoded and validated first, so a bad
+// body answers 400 even when the entry exists. A blank title takes the
+// type's singular name.
 func (h *handlers) putSingleton(w http.ResponseWriter, r *http.Request) {
 	ct, ok := h.registry.Type(r.PathValue("type"))
 	if !ok || !ct.Singleton {

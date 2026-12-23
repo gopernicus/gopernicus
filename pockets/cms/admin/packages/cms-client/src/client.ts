@@ -153,8 +153,9 @@ export function createClient(options: ClientOptions = {}) {
       /**
        * Creates the singleton (201), or without a working copy replaces it
        * live (200). With a working copy it is create-only (contract 0.9): once
-       * the entry exists it rejects with a 409, code "already_exists", and
-       * edits go through drafts.save and entries.publish.
+       * the entry exists it rejects with a 409, code "already_exists" (a bad
+       * body gets its 400 first), and edits go through drafts.save and
+       * entries.publish. entries.update still edits a singleton live.
        */
       save: (type: string, input: EntryInput) => call<Entry>("PUT", `/singletons/${id(type)}`, input),
     },

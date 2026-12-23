@@ -52,7 +52,9 @@ export interface DraftLifecycleOptions<X> {
   /** The first load. Called once per screen, shared by StrictMode's second effect run. */
   load(): Promise<Initial<X>>;
   /** Writes the form without a working copy; default PUT entries/{id} keeping the entry's status. */
-  write?(input: EntryInput, entry: Entry): Promise<Entry>;
+  writeLive?(input: EntryInput, entry: Entry): Promise<Entry>;
+  /** What a refusal calls the thing being edited ("change {noun}"); default "this {singular}". */
+  noun?: string;
   /** Names a term ID in the stale dialog; default the ID. */
   termName?(extra: X, id: string): string;
   /** Told each time the saved state changes (a save, publish, discard or reload). */
@@ -106,6 +108,26 @@ export interface DraftLifecycle<X> {
 /** Reports whether form holds values the server does not have. */
 function unsaved<X>(form: EntryForm, l: Loaded<X>): boolean {
   return !sameForm(form, l.saved) && !(l.echo !== null && sameForm(form, l.echo));
+}
+
+/**
+ * Moves focus to the first field in error under form: the first invalid
+ * control, or the first field message whose editor marks no control (a group
+ * field from a plugin, say), opening any collapsed <details> around it.
+ */
+export function focusFirstError(form: HTMLElement | null): void {
+  const hit = form?.querySelector<HTMLElement>('[aria-invalid="true"], .gp-field__error');
+  if (!hit) return;
+  const el = hit.matches(".gp-field__error")
+    ? hit.closest<HTMLElement>(".gp-field")?.querySelector<HTMLElement>('[aria-invalid="true"]') ?? hit.closest<HTMLElement>(".gp-field") ?? hit
+    : hit;
+  for (let d = el.closest("details:not([open])"); d; d = d.parentElement?.closest("details:not([open])") ?? null) {
+    (d as HTMLDetailsElement).open = true;
+  }
+  const target = el.matches(".gp-field")
+    ? el.querySelector<HTMLElement>("input, select, textarea, button, [contenteditable='true']") ?? el
+    : el;
+  target.focus();
 }
 
 /** A refused write's API error code, read structurally like statusOf. */
@@ -248,20 +270,7 @@ export function useDraftLifecycle<X>(opts: DraftLifecycleOptions<X>): DraftLifec
   // After a refused explicit write, move focus to the first field that shows an error.
   useEffect(() => {
     if (focusRequests === 0) return;
-    // The first invalid control, or the first field message whose editor
-    // marks no control (a group field from a plugin, say).
-    const hit = formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"], .gp-field__error');
-    if (!hit) return;
-    const el = hit.matches(".gp-field__error")
-      ? hit.closest<HTMLElement>(".gp-field")?.querySelector<HTMLElement>('[aria-invalid="true"]') ?? hit.closest<HTMLElement>(".gp-field") ?? hit
-      : hit;
-    for (let d = el.closest("details:not([open])"); d; d = d.parentElement?.closest("details:not([open])") ?? null) {
-      (d as HTMLDetailsElement).open = true;
-    }
-    const target = el.matches(".gp-field")
-      ? el.querySelector<HTMLElement>("input, select, textarea, button, [contenteditable='true']") ?? el
-      : el;
-    target.focus();
+    focusFirstError(formRef.current);
   }, [focusRequests]);
 
   /**
@@ -396,8 +405,8 @@ export function useDraftLifecycle<X>(opts: DraftLifecycleOptions<X>): DraftLifec
     setErrors(noErrors);
     setState(lead === `Couldn't ${action}` ? "" : `${lead}.`);
     if (s === 401) setFormError("");
-    else if (s === 403) setFormError(`You don't have permission to ${action} this ${singular}: ${formMessage(err)}`);
-    else if (s === 409) setFormError(`${lead}: ${formMessage(err)}. Another entry may already use this slug.`);
+    else if (s === 403) setFormError(`You don't have permission to ${action} ${options.current.noun ?? `this ${singular}`}: ${formMessage(err)}`);
+    else if (s === 409 && !ct.singleton) setFormError(`${lead}: ${formMessage(err)}. Another entry may already use this slug.`);
     else setFormError(`${lead}: ${formMessage(err)}`);
   }
 
@@ -406,8 +415,8 @@ export function useDraftLifecycle<X>(opts: DraftLifecycleOptions<X>): DraftLifec
     const sent = form!;
     try {
       const input = inputFromForm(sent, ct);
-      const e = await (options.current.write
-        ? options.current.write(input, loaded!.entry)
+      const e = await (options.current.writeLive
+        ? options.current.writeLive(input, loaded!.entry)
         : client.entries.update(id, { ...input, status: loaded!.entry.status }));
       const cur = latest.current.loaded!;
       commit({ ...cur, entry: e, saved: formFromEntry(e, null), echo: sent });

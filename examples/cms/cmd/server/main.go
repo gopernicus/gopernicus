@@ -203,7 +203,7 @@ func run(ctx context.Context, log *slog.Logger, mode environment.Mode) error {
 	// Mount the CMS pocket: the store adapter supplies the repositories (the
 	// schema was applied pre-boot by the host's migration runner); the pocket
 	// wires its services + routes.
-	repos := cmsturso.Repositories(db)
+	repos := dev.repositories(cmsturso.Repositories(db))
 	cmsCfg := cms.Config{
 		Views:     cmsViews,  // the admin pages (ui/goth)
 		Theme:     siteTheme, // the public site (host-owned theme)

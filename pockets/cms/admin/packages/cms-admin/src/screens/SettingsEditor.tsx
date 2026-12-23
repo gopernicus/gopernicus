@@ -10,9 +10,9 @@ import { Confirm, FieldList, fieldAt, formMessage, useKit } from "@gopernicus/cm
 import { autosaveText } from "../autosave.ts";
 import { statusOf } from "../boot.ts";
 import { ScreenTitle, SessionEnded, settingsType, useAdmin } from "../context.tsx";
-import { clearFieldErrors, routeErrors } from "../entryForm.ts";
+import { clearFieldErrors, routeErrors, unsavedValues, type EntryForm } from "../entryForm.ts";
 import { useLeaveGuard } from "../router.tsx";
-import { codeOf, useDraftLifecycle } from "../useDraftLifecycle.ts";
+import { codeOf, focusFirstError, useDraftLifecycle } from "../useDraftLifecycle.ts";
 import { formatTime } from "./format.ts";
 import { StaleBanner, StaleDialog } from "./Stale.tsx";
 
@@ -20,6 +20,14 @@ import { StaleBanner, StaleDialog } from "./Stale.tsx";
 const UNSAVED = "Unsaved changes";
 const NOTE = "Changes show on every page of the site once published.";
 const NOTE_LIVE = "Changes show on every page of the site once saved.";
+
+/** What the refusals call the thing being edited. */
+const NOUN = "these settings";
+
+/** A form holding only fields, for listing a create form's values in the stale dialog. */
+function fieldsForm(fields: Record<string, JsonValue>): EntryForm {
+  return { title: "", slug: "", excerpt: "", body: undefined, author: "", template: "", parent_id: "", menu_order: 0, fields, term_ids: [] };
+}
 
 /** The loaded singleton (created: the state line its first save left), or absent before it is first saved. */
 type Found = { entry: Entry; draft: Draft | null; created?: string } | "absent";
@@ -82,15 +90,18 @@ function SettingsCreate({ ct, onCreated, onReload }: { ct: ContentType; onCreate
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState("");
   const [sessionEnded, setSessionEnded] = useState(false);
-  const [taken, setTaken] = useState(false);
+  /** Set once another tab or editor created the entry first: this tab's values, to copy before Load the latest. */
+  const [taken, setTaken] = useState<ReturnType<typeof unsavedValues> | null>(null);
+  const [takenOpen, setTakenOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [focusErrors, setFocusErrors] = useState(0);
   const formRef = useRef<HTMLFormElement>(null);
+  const takenTitle = `The ${(ct.singular || ct.slug).toLowerCase()} were published in another tab or by another editor.`;
   useLeaveGuard(Object.keys(fields).length > 0 && !busy);
 
   useEffect(() => {
     if (focusErrors === 0) return;
-    formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+    focusFirstError(formRef.current);
   }, [focusErrors]);
 
   const setField = (key: string, value: JsonValue | undefined) => {
@@ -104,11 +115,10 @@ function SettingsCreate({ ct, onCreated, onReload }: { ct: ContentType; onCreate
   };
 
   async function create() {
-    if (busy) return;
+    if (busy || taken) return;
     setBusy(true);
     setFormError("");
     setSessionEnded(false);
-    setTaken(false);
     try {
       const e = await client.singletons.save(ct.slug, { title: "", fields, status: "published" });
       const msg = workingCopy ? `Published at ${formatTime(new Date())}.` : `Saved at ${formatTime(new Date())}.`;
@@ -121,8 +131,10 @@ function SettingsCreate({ ct, onCreated, onReload }: { ct: ContentType; onCreate
       if (s === 401) {
         setSessionEnded(true);
       } else if (s === 409 && codeOf(err) === "already_exists") {
-        // Another tab or editor created it first; this tab's values stay until Load the latest.
-        setTaken(true);
+        // Another tab or editor created it first: nothing was overwritten, and
+        // this tab's values show for copying before Load the latest.
+        setTaken(unsavedValues(fieldsForm(fields), fieldsForm({}), ct, (id) => id));
+        setTakenOpen(true);
       } else if (refused.length > 0) {
         const routed = routeErrors(refused, (path) => {
           const f = fieldAt(path, ct.fields, fields, schema.blocks);
@@ -132,41 +144,44 @@ function SettingsCreate({ ct, onCreated, onReload }: { ct: ContentType; onCreate
         setFormError(routed.form.length ? `Couldn't ${action.toLowerCase()}: ${routed.form.join("\n")}` : "");
         if (Object.keys(routed.fields).length > 0) setFocusErrors((n) => n + 1);
       } else {
-        setFormError(s === 403 ? `You don't have permission to change these settings: ${formMessage(err)}` : `Couldn't ${action.toLowerCase()}: ${formMessage(err)}`);
+        setFormError(s === 403 ? `You don't have permission to change ${NOUN}: ${formMessage(err)}` : `Couldn't ${action.toLowerCase()}: ${formMessage(err)}`);
       }
     }
   }
 
+  // With a working copy, Enter in a field never publishes: only the button
+  // does. Without one, Enter saves, as Save would.
   return (
-    <form ref={formRef} className="gp-editor" noValidate aria-label={ct.singular || ct.slug}
-      onSubmit={(e) => { e.preventDefault(); void create(); }}>
-      {taken && (
-        <div className="gp-editor__stale" role="alert">
-          <p>These settings were published in another tab or by another editor. This tab's values weren't saved.</p>
-          <div className="gp-actions">
-            <button type="button" className="gp-button gp-button--primary" onClick={onReload}>Load the latest</button>
+    <>
+      <form ref={formRef} className="gp-editor" noValidate aria-label={ct.singular || ct.slug}
+        onSubmit={(e) => { e.preventDefault(); if (!workingCopy) void create(); }}>
+        {taken && !takenOpen && (
+          <StaleBanner title={takenTitle} values={taken} busy={false} onLoadLatest={onReload} onShow={() => setTakenOpen(true)} />
+        )}
+        {(formError || sessionEnded) && (
+          <p className="gp-error gp-editor__form-error" role="alert">{sessionEnded ? <SessionEnded /> : formError}</p>
+        )}
+        <div className="gp-editor__grid">
+          <div className="gp-editor__main">
+            {ct.fields.length > 0 ? <FieldList fields={ct.fields} values={fields} onChange={setField} errors={errors} />
+              : <p className="gp-help">This settings type has no fields.</p>}
+          </div>
+          <div className="gp-editor__side">
+            <section className="gp-panel" aria-labelledby="gp-panel-publish">
+              <h2 id="gp-panel-publish" className="gp-panel__title">{action}</h2>
+              <p className="gp-help" id="gp-settings-note">{workingCopy ? NOTE : NOTE_LIVE}</p>
+              <div className="gp-actions">
+                <button type={workingCopy ? "button" : "submit"} className="gp-button gp-button--primary" aria-busy={busy}
+                  aria-disabled={taken ? true : undefined} aria-describedby="gp-settings-note"
+                  onClick={workingCopy ? () => void create() : undefined}>{action}</button>
+              </div>
+            </section>
           </div>
         </div>
-      )}
-      {(formError || sessionEnded) && (
-        <p className="gp-error gp-editor__form-error" role="alert">{sessionEnded ? <SessionEnded /> : formError}</p>
-      )}
-      <div className="gp-editor__grid">
-        <div className="gp-editor__main">
-          {ct.fields.length > 0 ? <FieldList fields={ct.fields} values={fields} onChange={setField} errors={errors} />
-            : <p className="gp-help">This settings type has no fields.</p>}
-        </div>
-        <div className="gp-editor__side">
-          <section className="gp-panel" aria-labelledby="gp-panel-publish">
-            <h2 id="gp-panel-publish" className="gp-panel__title">{action}</h2>
-            <p className="gp-help" id="gp-settings-note">{workingCopy ? NOTE : NOTE_LIVE}</p>
-            <div className="gp-actions">
-              <button type="submit" className="gp-button gp-button--primary" aria-busy={busy} aria-describedby="gp-settings-note">{action}</button>
-            </div>
-          </section>
-        </div>
-      </div>
-    </form>
+      </form>
+      <StaleDialog open={takenOpen} title={takenTitle} values={taken ?? []}
+        onClose={(v) => { setTakenOpen(false); if (v === "load") onReload(); }} />
+    </>
   );
 }
 
@@ -182,13 +197,25 @@ function SettingsForm({ ct, entry, draft, created }: { ct: ContentType; entry: E
     id: entry.id, type: ct,
     load: () => Promise.resolve({ entry, draft, extra: null }),
     // Without a working copy a save goes live: settings have no draft state.
-    write: (input) => client.singletons.save(ct.slug, { ...input, status: "published" }),
+    // With one, the screen edits only through the draft and publish routes.
+    writeLive: (input) => client.singletons.save(ct.slug, { ...input, status: "published" }),
+    noun: NOUN,
   });
   const { loaded, form, busy, phase, dirty, stale, state, setState, run } = d;
   useEffect(() => {
     if (created) setState(created);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // The first save unmounted the create form and its focus with it: focus
+  // goes to the first field once the form is here, or the state line.
+  const ready = !!loaded && !!form;
+  useEffect(() => {
+    if (!created || !ready) return;
+    const f = d.formRef.current;
+    (f?.querySelector<HTMLElement>(".gp-editor__main :is(input, select, textarea, [contenteditable='true'])")
+      ?? f?.querySelector<HTMLElement>("#gp-editor-state"))?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready]);
   if (!loaded || !form) return <p>Loading…</p>;
   const current = loaded.entry;
 
@@ -246,7 +273,7 @@ function SettingsForm({ ct, entry, draft, created }: { ct: ContentType; entry: E
                   <button type="button" className="gp-button" aria-busy={busy === "discard"} onClick={() => setConfirmDiscard(true)}>Discard changes</button>
                 )}
               </div>
-              <p className={stateText === UNSAVED ? "gp-editor__state gp-editor__state--quiet" : "gp-editor__state"} id="gp-editor-state" data-testid="editor-state">{stateText}</p>
+              <p className={stateText === UNSAVED ? "gp-editor__state gp-editor__state--quiet" : "gp-editor__state"} id="gp-editor-state" tabIndex={-1} data-testid="editor-state">{stateText}</p>
             </section>
           </div>
         </div>

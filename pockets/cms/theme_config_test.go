@@ -102,6 +102,14 @@ func TestRegister_UnreadSingletonWarns(t *testing.T) {
 			}
 		})
 	}
+
+	// A Register that fails warns about nothing.
+	log, buf := captureLog()
+	err := Register(pockets.Mount{Router: newRecordingRegistrar(), Logger: log}, Repositories{}, Config{
+		Theme: checkTheme{got: &got}, Types: []content.ContentType{settings}, SettingsType: "nope"})
+	if !errors.Is(err, sdk.ErrInvalidInput) || strings.Contains(buf.String(), "no page reads it") {
+		t.Errorf("failing Register = %v, log: %s", err, buf.String())
+	}
 }
 
 // adminAPIRoutes is the admin JSON API's route set.
