@@ -28,19 +28,34 @@ var showcaseBlockTemplates = map[string]string{
 // CMS_ADMIN_PATH=studio to keep it clear of the goth admin pages at /admin).
 // CMS_ADMIN_SHOWCASE=1 adds a "showcase" type with a field of every core kind
 // and two blocks, served under /showcase/{slug}, for the admin's browser
-// tests. Development only.
+// tests. CMS_ADMIN_NO_WORKING_COPY=1 leaves the drafts and revisions
+// unwired, for the admin's browser tests of a host without a working copy.
+// Development only.
 type studio struct {
-	dist     string
-	showcase bool
+	dist          string
+	showcase      bool
+	noWorkingCopy bool
 }
 
-// newStudio reads the switches; it refuses either in production.
+// newStudio reads the switches; it refuses any in production.
 func newStudio(mode environment.Mode) (studio, error) {
-	s := studio{dist: os.Getenv("CMS_ADMIN_DIST"), showcase: os.Getenv("CMS_ADMIN_SHOWCASE") == "1"}
-	if (s.dist != "" || s.showcase) && mode.IsProduction() {
-		return studio{}, errors.New("CMS_ADMIN_DIST and CMS_ADMIN_SHOWCASE are development-only")
+	s := studio{
+		dist:          os.Getenv("CMS_ADMIN_DIST"),
+		showcase:      os.Getenv("CMS_ADMIN_SHOWCASE") == "1",
+		noWorkingCopy: os.Getenv("CMS_ADMIN_NO_WORKING_COPY") == "1",
+	}
+	if (s.dist != "" || s.showcase || s.noWorkingCopy) && mode.IsProduction() {
+		return studio{}, errors.New("CMS_ADMIN_DIST, CMS_ADMIN_SHOWCASE and CMS_ADMIN_NO_WORKING_COPY are development-only")
 	}
 	return s, nil
+}
+
+// repositories drops the working copy from repos when that switch is on.
+func (s studio) repositories(repos cms.Repositories) cms.Repositories {
+	if s.noWorkingCopy {
+		repos.Drafts, repos.Revisions = nil, nil
+	}
+	return repos
 }
 
 // theme parses the site theme, with the showcase block templates when the

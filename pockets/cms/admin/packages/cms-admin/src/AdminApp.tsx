@@ -5,7 +5,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Reac
 import { compareContract, CLIENT_CONTRACT, createClient, type Client, type Schema } from "@gopernicus/cms-client";
 import { coreEditors, KitProvider, type EditorRegistry } from "@gopernicus/cms-admin-kit";
 import { classifyFailure, contractNotice, defaultPreviewBase, loginHref, type BootFailure, type ContractNotice } from "./boot.ts";
-import { AdminContext, editableType, useAdmin, type AdminContextValue, type CreatedSlug } from "./context.tsx";
+import { AdminContext, editableType, settingsType, useAdmin, type AdminContextValue, type CreatedSlug } from "./context.tsx";
 import { RouterProvider, useRouter } from "./router.tsx";
 import { matchRoute, normalizeBase, routePath } from "./routes.ts";
 import { EntryEditor } from "./screens/EntryEditor.tsx";
@@ -14,6 +14,7 @@ import { Home } from "./screens/Home.tsx";
 import { Media } from "./screens/Media.tsx";
 import { NewEntry } from "./screens/NewEntry.tsx";
 import { NotFound } from "./screens/NotFound.tsx";
+import { SettingsEditor } from "./screens/SettingsEditor.tsx";
 import { Tags } from "./screens/Tags.tsx";
 
 /** The host's brand on the admin. */
@@ -161,12 +162,13 @@ function Screens() {
       return editableType(schema, route.type) ? <NewEntry key={path} type={route.type} /> : <NotFound key={path} />;
     case "edit":
       return editableType(schema, route.type) ? <EntryEditor key={path} type={route.type} id={route.id} /> : <NotFound key={path} />;
+    case "settings":
+      return settingsType(schema, route.type) ? <SettingsEditor key={path} type={route.type} /> : <NotFound key={path} />;
     case "media":
       return <Media key={path} />;
     case "tags":
       return <Tags key={path} />;
     // Reserved for screens still to come: Not found until each is built.
-    case "settings":
     case "menus":
     case "menu":
     case "inquiries":
@@ -194,7 +196,10 @@ function Shell({ branding, name, schema, children }: {
   const current = matchRoute(path);
   const activeType = current.name === "list" || current.name === "new" || current.name === "edit" ? current.type : "";
   const types = schema?.types.filter((t) => !t.singleton) ?? [];
+  const singletons = schema?.types.filter((t) => t.singleton) ?? [];
+  const activeSettings = current.name === "settings" ? current.type : "";
   const contentNav = useId();
+  const settingsNav = useId();
   return (
     // Link clicks bubble here, where the router takes over in-app ones.
     // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions
@@ -209,8 +214,8 @@ function Shell({ branding, name, schema, children }: {
       <div className="gp-admin__body">
         {schema && (
           // One landmark, a labelled list per group, then the fixed screens.
-          // Settings (singleton types), Media, Menus and Inquiries join as
-          // their screens are built; a screen not built yet has no item.
+          // Menus and Inquiries join as their screens are built; a screen not
+          // built yet has no item.
           <nav className="gp-admin__nav" aria-label="Admin">
             {types.length > 0 && (
               <>
@@ -220,6 +225,20 @@ function Shell({ branding, name, schema, children }: {
                     <li key={t.slug}>
                       <a href={href(routePath({ name: "list", type: t.slug }))} aria-current={t.slug === activeType ? "page" : undefined}>
                         {t.plural || t.slug}
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+            {singletons.length > 0 && (
+              <>
+                <h2 id={settingsNav} className="gp-admin__nav-group">Settings</h2>
+                <ul aria-labelledby={settingsNav}>
+                  {singletons.map((t) => (
+                    <li key={t.slug}>
+                      <a href={href(routePath({ name: "settings", type: t.slug }))} aria-current={t.slug === activeSettings ? "page" : undefined}>
+                        {t.singular || t.slug}
                       </a>
                     </li>
                   ))}

@@ -145,10 +145,10 @@ test("media.list sends only the query given and reads a page", async () => {
 });
 
 test("checkContract compares the schema's contract with the client's", async () => {
-  const { fetch } = fakeFetch(json(200, { contract: "0.8", types: [], blocks: [], kinds: [] }), json(200, { contract: "0.5", types: [], blocks: [], kinds: [] }));
+  const { fetch } = fakeFetch(json(200, { contract: "0.9", types: [], blocks: [], kinds: [] }), json(200, { contract: "0.5", types: [], blocks: [], kinds: [] }));
   const c = createClient({ fetch });
 
-  assert.deepEqual(await c.checkContract(), { server: "0.8", client: "0.8", fit: "match" });
+  assert.deepEqual(await c.checkContract(), { server: "0.9", client: "0.9", fit: "match" });
   assert.equal((await c.checkContract()).fit, "major");
 });
 

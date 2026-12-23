@@ -360,6 +360,11 @@ func Register(m pockets.Mount, repos Repositories, cfg Config) error {
 		if inquiryMaintenance == "absent" && cfg.RuntimeMode.IsProduction() {
 			m.Logger.Warn("cms: Repositories.InquiryMaintenance is nil — stored inquiries (name, email, message) can never be deleted or purged; wire the store's messaging.InquiryEraser and schedule PurgeBefore", "inquiry_maintenance", "absent", "runtime_mode", cfg.RuntimeMode.String())
 		}
+		for _, t := range registry.Types() {
+			if t.Singleton && t.Slug != cfg.SettingsType {
+				m.Logger.Warn("cms: singleton type is editable but no page reads it — set Config.SettingsType to it, or the theme never sees its fields", "type", t.Slug, "settings_type", cfg.SettingsType)
+			}
+		}
 	}
 
 	return nil

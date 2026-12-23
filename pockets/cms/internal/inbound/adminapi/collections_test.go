@@ -14,14 +14,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gopernicus/gopernicus/pockets/cms/domain/content"
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/media"
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/menus"
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/messaging"
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/taxonomy"
+	"github.com/gopernicus/gopernicus/pockets/cms/internal/logic/entrysvc"
 	"github.com/gopernicus/gopernicus/pockets/cms/internal/logic/taxonomysvc"
 	"github.com/gopernicus/gopernicus/sdk"
 	"github.com/gopernicus/gopernicus/sdk/capabilities/cacher"
 	"github.com/gopernicus/gopernicus/sdk/pkg/list"
+	"github.com/gopernicus/gopernicus/sdk/pkg/web"
 )
 
 // pngBytes is the start of a PNG file: enough for content sniffing.
@@ -320,18 +323,12 @@ func TestSingletons(t *testing.T) {
 	if code := call(t, h, "GET", Prefix+"/singletons/settings", "", nil); code != http.StatusNotFound {
 		t.Fatalf("GET before first save = %d, want 404", code)
 	}
-	var first, second, got entryJSON
-	if code := call(t, h, "PUT", Prefix+"/singletons/settings", `{"fields":{"tagline":"Neighbours first"}}`, &first); code != http.StatusCreated {
+	var first, got entryJSON
+	if code := call(t, h, "PUT", Prefix+"/singletons/settings", `{"status":"published","fields":{"tagline":"Neighbours first"}}`, &first); code != http.StatusCreated {
 		t.Fatalf("first PUT = %d (%+v)", code, first)
 	}
-	if first.Title != "Settings" || first.Slug != "settings" || string(first.Fields["tagline"]) != `"Neighbours first"` {
+	if first.Title != "Settings" || first.Slug != "settings" || first.Status != "published" || string(first.Fields["tagline"]) != `"Neighbours first"` {
 		t.Errorf("first = %+v", first)
-	}
-	if code := call(t, h, "PUT", Prefix+"/singletons/settings", `{"fields":{"tagline":"Everyone eats"}}`, &second); code != http.StatusOK || second.ID != first.ID {
-		t.Fatalf("second PUT = %d id %q, want 200 on the same entry %q", code, second.ID, first.ID)
-	}
-	if code := call(t, h, "GET", Prefix+"/singletons/settings", "", &got); code != http.StatusOK || string(got.Fields["tagline"]) != `"Everyone eats"` {
-		t.Fatalf("GET = %d %+v", code, got)
 	}
 	for _, path := range []string{"/singletons/article", "/singletons/nope"} {
 		if code := call(t, h, "PUT", Prefix+path, `{}`, nil); code != http.StatusNotFound {
@@ -340,6 +337,93 @@ func TestSingletons(t *testing.T) {
 	}
 	if code := call(t, h, "PUT", Prefix+"/singletons/settings", `{"type":"article"}`, nil); code != http.StatusBadRequest {
 		t.Errorf("PUT with a mismatched type = %d, want 400", code)
+	}
+
+	// With a working copy the PUT is create-only: a live edit carries no
+	// draft token, so the next draft publish would overwrite it.
+	var refusal web.Error
+	if code := call(t, h, "PUT", Prefix+"/singletons/settings", `{"fields":{"tagline":"Everyone eats"}}`, &refusal); code != http.StatusConflict || refusal.Code != "already_exists" {
+		t.Fatalf("second PUT with a working copy = %d %+v, want 409 already_exists", code, refusal)
+	}
+	if code := call(t, h, "GET", Prefix+"/singletons/settings", "", &got); code != http.StatusOK || string(got.Fields["tagline"]) != `"Neighbours first"` {
+		t.Fatalf("refused PUT changed the entry: %d %+v", code, got)
+	}
+	// The body is checked first: a bad one is 400, not the 409.
+	if code := call(t, h, "PUT", Prefix+"/singletons/settings", `{"fields":{"nope":"x"}}`, nil); code != http.StatusBadRequest {
+		t.Errorf("bad body to the existing singleton = %d, want 400", code)
+	}
+	var d draftJSON
+	if code := call(t, h, "PUT", Prefix+"/entries/"+first.ID+"/draft", `{"title":"Settings","fields":{"tagline":"Everyone eats"}}`, &d); code != http.StatusOK {
+		t.Fatalf("PUT draft = %d", code)
+	}
+	if code := call(t, h, "POST", Prefix+"/entries/"+first.ID+"/publish", token(d.UpdatedAt), &got); code != http.StatusOK || string(got.Fields["tagline"]) != `"Everyone eats"` || got.Title != "Settings" {
+		t.Fatalf("publish draft = %d %+v", code, got)
+	}
+
+	if code := call(t, h, "POST", Prefix+"/entries/"+first.ID+"/unpublish", "", &refusal); code != http.StatusBadRequest || refusal.Code != "bad_request" {
+		t.Errorf("unpublish a singleton = %d %+v, want 400", code, refusal)
+	}
+	if call(t, h, "GET", Prefix+"/singletons/settings", "", &got); got.Status != "published" {
+		t.Errorf("refused unpublish changed the status to %q", got.Status)
+	}
+}
+
+// unseenSingleton is an entry store whose slug lookups miss, so two first
+// PUTs both reach Create, as two racing tabs do: the store's unique slug (the
+// idx_entries_slug index on the real stores) refuses the loser.
+type unseenSingleton struct{ *memEntries }
+
+func (unseenSingleton) GetBySlug(context.Context, string) (content.Entry, error) {
+	return content.Entry{}, sdk.ErrNotFound
+}
+
+// TestSingletonFirstPutRace: the loser of two concurrent first PUTs answers
+// 409 already_exists, the code the settings screen reads as "created
+// elsewhere".
+func TestSingletonFirstPutRace(t *testing.T) {
+	reg := content.NewRegistry()
+	if err := reg.Register(settings); err != nil {
+		t.Fatal(err)
+	}
+	store := unseenSingleton{&memEntries{byID: map[string]content.Entry{}, terms: map[string][]string{}}}
+	svc := entrysvc.NewService(store, reg, sdk.NewIDGenerator(sdk.UUIDv7()), nil)
+	f := newFakes()
+	h := web.NewWebHandler()
+	Mount(h, Deps{Registry: reg, Entries: svc, Terms: f, Menus: f, Media: f, Inquiries: f}, nil)
+	if code := call(t, h, "PUT", Prefix+"/singletons/settings", `{"status":"published"}`, nil); code != http.StatusCreated {
+		t.Fatalf("winner = %d, want 201", code)
+	}
+	var lost web.Error
+	if code := call(t, h, "PUT", Prefix+"/singletons/settings", `{"status":"published"}`, &lost); code != http.StatusConflict || lost.Code != "already_exists" {
+		t.Errorf("loser = %d %+v, want 409 already_exists", code, lost)
+	}
+}
+
+// TestSingletonsWithoutAWorkingCopy: with no drafts wired, a PUT on the
+// existing singleton is the plain live save.
+func TestSingletonsWithoutAWorkingCopy(t *testing.T) {
+	reg := content.NewRegistry()
+	if err := reg.Register(settings); err != nil {
+		t.Fatal(err)
+	}
+	store := &memEntries{byID: map[string]content.Entry{}, terms: map[string][]string{}}
+	svc := entrysvc.NewService(store, reg, sdk.NewIDGenerator(sdk.UUIDv7()), nil)
+	f := newFakes()
+	h := web.NewWebHandler()
+	Mount(h, Deps{Registry: reg, Entries: svc, Terms: f, Menus: f, Media: f, Inquiries: f}, nil)
+
+	var first, second, got entryJSON
+	if code := call(t, h, "PUT", Prefix+"/singletons/settings", `{"status":"published","fields":{"tagline":"Neighbours first"}}`, &first); code != http.StatusCreated {
+		t.Fatalf("first PUT = %d (%+v)", code, first)
+	}
+	if code := call(t, h, "PUT", Prefix+"/singletons/settings", `{"status":"published","fields":{"tagline":"Everyone eats"}}`, &second); code != http.StatusOK || second.ID != first.ID {
+		t.Fatalf("second PUT = %d id %q, want 200 on the same entry %q", code, second.ID, first.ID)
+	}
+	if code := call(t, h, "GET", Prefix+"/singletons/settings", "", &got); code != http.StatusOK || string(got.Fields["tagline"]) != `"Everyone eats"` {
+		t.Fatalf("GET = %d %+v", code, got)
+	}
+	if code := call(t, h, "POST", Prefix+"/entries/"+first.ID+"/unpublish", "", nil); code != http.StatusBadRequest {
+		t.Errorf("unpublish a singleton = %d, want 400", code)
 	}
 }
 

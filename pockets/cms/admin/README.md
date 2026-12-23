@@ -98,7 +98,7 @@ found, with no redirect.
 | `/content/{type}` | The type's entries: search (`q`, the live title only), status and the orders the schema offers (the first is the server's default), kept in the URL query so Back restores them; "Load more"; "View on site" on a published row with a public URL. With a working copy, a row with a saved draft is marked "Pending changes" and its Updated time is the draft's (a never-published entry lists under its working title), and the status filter's "Pending changes" lists those entries, newest draft first, with search and order hidden; choosing it clears search and order, and leaving it does not restore them (contract 0.7) |
 | `/content/{type}/new` | Create an entry from a title |
 | `/content/{type}/{id}` | The entry editor: autosave (the delay before a save shows quietly, unannounced), Publish, a full-size preview dialog (after any pending autosave lands, and not while the editor is stale or a save was refused; Reload, Close or Escape), "View on site" for a published entry (with pending changes it notes the link shows the live page), delete; tags ticked in the sidebar, and "Add tag" makes one in place |
-| `/settings/{type}` | A singleton type's settings (reserved; not built) |
+| `/settings/{type}` | A singleton type's settings: its fields only, no preview (a singleton has no page), and a note that changes show on every page once published. Before the entry exists the first action, Publish, creates it published; after that edits autosave as a draft, with Publish changes and Discard changes, and an edit saved in another tab opens the stale dialog. Enter in a field never publishes. If another tab or editor published the settings first, this tab's typed values show for copying before "Load the latest". Without a working copy, Save (or Enter) writes it live, the first save included. A singleton is never unpublished (contract 0.9) |
 | `/media` | The media library: every file newest first (a thumbnail for an image, a file badge otherwise), a filename search (`q`, in the URL query), "Load more". "Choose files" queues one or more files, which upload one at a time, each row waiting (Cancel), uploading, done or failed (Retry); a file the server would refuse (empty, over `capabilities.upload.max_bytes`, or a type outside `allowed_types`) fails on its row without being sent. A done image row has its alt text in place. Leaving asks while files wait; a 401 stops the queue and keeps the rows. A file opens in a dialog: alt text, Copy URL (the absolute address; a read-only field when the browser refuses the clipboard), and Delete, which asks first: entries using the file show nothing in its place (contract 0.8) |
 | `/tags` | Tags: add, rename, edit the slug (it moves the tag's public URL, `/tag/{slug}`), delete |
 | `/menus`, `/menus/{id}` | Menus (reserved; not built) |
@@ -106,8 +106,40 @@ found, with no redirect.
 | `/plugins/{name}/…` | Plugin screens (reserved) |
 
 The navigation groups the screens: Content (the non-singleton types), then
-Settings (the singleton types), Media, Tags, Menus and Inquiries as each
-screen is built. The current item carries `aria-current="page"`.
+Settings (the singleton types, each by its singular name), Media, Tags, Menus
+and Inquiries as each screen is built. The current item carries
+`aria-current="page"`.
+
+### Adding a Settings screen
+
+A singleton content type gets its own screen at `/settings/{type}` and a
+Settings nav item; nothing in the admin is configured.
+
+1. Register a singleton type with the fields an editor sets:
+
+   ```go
+   var settingsType = content.ContentType{
+   	Slug: "settings", Singular: "Site settings", Plural: "Site settings", Singleton: true,
+   	Fields: []content.FieldDef{{Key: "tagline", Label: "Tagline", Kind: content.KindText}},
+   }
+   ```
+
+2. Pass it in `cms.Config.Types` and name it in `cms.Config.SettingsType`, so
+   every public page carries its entry as `Page.Settings`. `Register` refuses
+   a `SettingsType` that is not a registered singleton, and warns at boot about
+   a singleton no `SettingsType` reads (editable, but no page sees it).
+3. Render a field in the theme, for example in `layout.html`:
+
+   ```html
+   {{with .Settings.Fields.String "tagline"}}<p class="site-tagline">{{.}}</p>{{end}}
+   ```
+
+With a working copy wired, `PUT singletons/{type}` only creates the entry
+(contract 0.9): once it exists it no longer edits live, and answers a 409,
+code `already_exists`. The body is checked first, so a bad body gets its 400
+before the 409. The stock admin's settings screen edits through the draft and
+publish routes only. `PUT entries/{id}` still edits any entry live, a
+singleton included. `examples/cms` does exactly this.
 
 ## Browser tests
 
@@ -120,7 +152,11 @@ server-side field error, delete, pending changes (the row mark, the working
 title, the filter and its paging), tags (add, rename, slug, delete, and "Add tag"
 in the editor), media (a keyboard upload of two files with alt text in place,
 the image picker, paging and search, a 400 and a 413 on their rows, the detail
-dialog, Copy URL and its fallback, and delete), the preview dialog (full viewport at 390 px too, Escape and
+dialog, Copy URL and its fallback, and delete), settings (the first Publish,
+an autosaved draft, Publish changes shown on public pages, Discard, a second
+tab's edit raising the stale dialog, settings published elsewhere before the
+first Publish, and, on a second server started with
+`CMS_ADMIN_NO_WORKING_COPY=1`, the live Save), the preview dialog (full viewport at 390 px too, Escape and
 Close returning focus), "View on site", a silent status region while typing,
 a keyboard-only pass, axe on every screen and the CSP:
 
