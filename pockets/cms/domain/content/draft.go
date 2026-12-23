@@ -3,6 +3,8 @@ package content
 import (
 	"context"
 	"time"
+
+	"github.com/gopernicus/gopernicus/sdk/pkg/list"
 )
 
 // Draft is an entry's pending working copy: at most one per entry. Saving a
@@ -13,6 +15,17 @@ type Draft struct {
 	EntryID   string
 	Snapshot  string
 	UpdatedAt time.Time
+}
+
+// DraftQuery asks for one page of the drafts pending on entries of a type,
+// newest first. Type is required.
+type DraftQuery struct {
+	Type string
+	// Cursor is a previous page's NextCursor; empty is the first page.
+	Cursor string
+	// Limit is the page size; <= 0 is list.DefaultLimit, and it is capped at
+	// list.MaxLimit.
+	Limit int
 }
 
 // Revision is one published state of an entry, appended on publish and never
@@ -44,6 +57,18 @@ type DraftRepository interface {
 	// carries its token; expecting a draft that is gone is stale too (token
 	// zero). With expected zero and no draft it returns sdk.ErrNotFound.
 	DeleteDraft(ctx context.Context, entryID string, expected time.Time) error
+
+	// GetDrafts returns the drafts of the given entries, keyed by entry id.
+	// An entry without a draft, or an id that matches no entry, is left out
+	// (never an error); an empty entryIDs returns an empty map.
+	GetDrafts(ctx context.Context, entryIDs []string) (map[string]Draft, error)
+
+	// ListDrafts returns a cursor-paginated page of the drafts whose entry is
+	// of type q.Type, newest first: UpdatedAt, then EntryID, descending, so a
+	// page boundary inside equal timestamps neither repeats nor skips a draft.
+	// A cursor from another order field starts at the first page; an
+	// unreadable one is sdk.ErrInvalidInput.
+	ListDrafts(ctx context.Context, q DraftQuery) (list.Page[Draft], error)
 }
 
 // RevisionRepository persists published states. Revisions belong to their

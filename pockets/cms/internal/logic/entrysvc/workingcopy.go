@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/content"
 	"github.com/gopernicus/gopernicus/sdk"
+	"github.com/gopernicus/gopernicus/sdk/pkg/list"
 )
 
 // ErrNoWorkingCopy is returned by the draft methods when no working copy is
@@ -43,6 +45,16 @@ type snapshot struct {
 type snapshotValue struct {
 	Kind content.FieldKind `json:"kind"`
 	Raw  string            `json:"raw"`
+}
+
+// ListedEntry is one row of an entry list. With a working copy wired, HasDraft
+// reports a pending draft, DraftTitle is that draft's title (empty when its
+// snapshot is unreadable) and DraftUpdatedAt its token.
+type ListedEntry struct {
+	content.Entry
+	HasDraft       bool
+	DraftTitle     string
+	DraftUpdatedAt time.Time
 }
 
 // SetWorkingCopy wires the optional draft and revision stores. Either nil
@@ -143,6 +155,66 @@ func (s *Service) DiscardDraft(ctx context.Context, id string, expected time.Tim
 	return s.drafts.DeleteDraft(ctx, id, expected)
 }
 
+// ListWithDrafts is List with each row's pending draft, read for the whole
+// page in one call. Without a working copy no row has a draft.
+func (s *Service) ListWithDrafts(ctx context.Context, q content.EntryQuery) (list.Page[ListedEntry], error) {
+	page, err := s.entries.List(ctx, q)
+	if err != nil {
+		return list.Page[ListedEntry]{}, err
+	}
+	drafts := map[string]content.Draft{}
+	if s.drafts != nil && len(page.Items) > 0 {
+		ids := make([]string, len(page.Items))
+		for i, e := range page.Items {
+			ids[i] = e.ID
+		}
+		if drafts, err = s.drafts.GetDrafts(ctx, ids); err != nil {
+			return list.Page[ListedEntry]{}, err
+		}
+	}
+	return list.MapPage(page, func(e content.Entry) ListedEntry {
+		d, ok := drafts[e.ID]
+		if !ok {
+			return ListedEntry{Entry: e}
+		}
+		return s.listed(ctx, e, d)
+	}), nil
+}
+
+// ListPending returns a page of the entries of q.Type that have a draft,
+// newest draft first, or ErrNoWorkingCopy when none is wired.
+func (s *Service) ListPending(ctx context.Context, q content.DraftQuery) (list.Page[ListedEntry], error) {
+	if s.drafts == nil {
+		return list.Page[ListedEntry]{}, ErrNoWorkingCopy
+	}
+	page, err := s.drafts.ListDrafts(ctx, q)
+	if err != nil {
+		return list.Page[ListedEntry]{}, err
+	}
+	ids := make([]string, len(page.Items))
+	for i, d := range page.Items {
+		ids[i] = d.EntryID
+	}
+	entries, err := s.entries.GetMany(ctx, ids)
+	if err != nil {
+		return list.Page[ListedEntry]{}, err
+	}
+	out := list.Page[ListedEntry]{
+		Items:      make([]ListedEntry, 0, len(page.Items)),
+		NextCursor: page.NextCursor, HasMore: page.HasMore,
+		HasPrev: page.HasPrev, PreviousCursor: page.PreviousCursor, Total: page.Total,
+	}
+	for _, d := range page.Items {
+		// An entry deleted since the drafts were read takes its draft with it.
+		e, ok := entries[d.EntryID]
+		if !ok {
+			continue
+		}
+		out.Items = append(out.Items, s.listed(ctx, e, d))
+	}
+	return out, nil
+}
+
 // WorkingCopy returns the entry as an editor sees it: its draft applied when
 // one is pending, otherwise the stored row. Nothing is persisted. The draft
 // is applied without publish-time validation, so a half-finished edit still
@@ -241,6 +313,27 @@ func (s *Service) appendRevision(ctx context.Context, e content.Entry, termIDs [
 	}
 	_, err = s.revisions.AppendRevision(ctx, content.Revision{ID: id, EntryID: e.ID, Snapshot: string(raw), CreatedAt: s.clock().UTC()})
 	return err
+}
+
+// listed is e's list row with its draft d. An unreadable snapshot is logged
+// and lists without a draft title, so one bad draft never fails a page.
+func (s *Service) listed(ctx context.Context, e content.Entry, d content.Draft) ListedEntry {
+	title, err := draftTitle(d)
+	if err != nil {
+		slog.Default().ErrorContext(ctx, "entrysvc: draft title unreadable", "entry_id", d.EntryID, "error", err)
+	}
+	return ListedEntry{Entry: e, HasDraft: true, DraftTitle: title, DraftUpdatedAt: d.UpdatedAt}
+}
+
+// draftTitle reads only the title from a stored draft's snapshot.
+func draftTitle(d content.Draft) (string, error) {
+	var snap struct {
+		Title string `json:"title"`
+	}
+	if err := json.Unmarshal([]byte(d.Snapshot), &snap); err != nil {
+		return "", fmt.Errorf("draft for entry %q is unreadable: %w", d.EntryID, err)
+	}
+	return snap.Title, nil
 }
 
 // decodeDraft turns a stored draft into the service's view of it.

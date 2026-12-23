@@ -5,14 +5,17 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/content"
+	"github.com/gopernicus/gopernicus/pockets/cms/internal/logic/entrysvc"
 	"github.com/gopernicus/gopernicus/sdk"
 	"github.com/gopernicus/gopernicus/sdk/capabilities/cacher"
+	"github.com/gopernicus/gopernicus/sdk/pkg/list"
 	"github.com/gopernicus/gopernicus/sdk/pkg/web"
 )
 
@@ -56,6 +59,38 @@ func (m *memDrafts) DeleteDraft(_ context.Context, id string, expected time.Time
 	}
 	delete(m.byEntry, id)
 	return nil
+}
+
+func (m *memDrafts) GetDrafts(_ context.Context, ids []string) (map[string]content.Draft, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := map[string]content.Draft{}
+	for _, id := range ids {
+		if d, ok := m.byEntry[id]; ok {
+			out[id] = d
+		}
+	}
+	return out, nil
+}
+
+// ListDrafts lists the type's drafts newest first on one page; paging is the
+// store's, proven by storetest.
+func (m *memDrafts) ListDrafts(ctx context.Context, q content.DraftQuery) (list.Page[content.Draft], error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []content.Draft
+	for id, d := range m.byEntry {
+		if e, err := m.store.Get(ctx, id); err == nil && e.Type == q.Type {
+			out = append(out, d)
+		}
+	}
+	slices.SortFunc(out, func(a, b content.Draft) int {
+		if c := b.UpdatedAt.Compare(a.UpdatedAt); c != 0 {
+			return c
+		}
+		return strings.Compare(b.EntryID, a.EntryID)
+	})
+	return list.Items(out), nil
 }
 
 // memRevisions is an in-memory RevisionRepository.
@@ -329,5 +364,103 @@ func TestDraftTokenEdges(t *testing.T) {
 	}
 	if code := call(t, h, "DELETE", Prefix+"/entries/missing/draft", token(d.UpdatedAt), nil); code != http.StatusNotFound {
 		t.Errorf("discard for a missing entry = %d, want 404", code)
+	}
+}
+
+// TestPendingChanges: list rows carry has_draft, and draft_title on a row with
+// a draft; status=pending lists only drafted entries, newest draft first, and
+// publishing takes an entry off it; q still matches the live title only.
+func TestPendingChanges(t *testing.T) {
+	h := newAPI(t)
+	var published, fresh, plain entryJSON
+	call(t, h, "POST", Prefix+"/entries", `{"type":"article","template":"default","title":"Live title"}`, &published)
+	call(t, h, "POST", Prefix+"/entries/"+published.ID+"/publish", "", &published)
+	call(t, h, "POST", Prefix+"/entries", `{"type":"article","template":"default","title":"Untitled"}`, &fresh)
+	call(t, h, "POST", Prefix+"/entries", `{"type":"article","template":"default","title":"Plain"}`, &plain)
+	var older, newer draftJSON
+	if code := call(t, h, "PUT", Prefix+"/entries/"+published.ID+"/draft", `{"title":"Edited title"}`, &older); code != http.StatusOK {
+		t.Fatalf("PUT draft = %d", code)
+	}
+	time.Sleep(2 * time.Millisecond)
+	if code := call(t, h, "PUT", Prefix+"/entries/"+fresh.ID+"/draft", `{"title":"Working title"}`, &newer); code != http.StatusOK {
+		t.Fatalf("PUT draft = %d", code)
+	}
+
+	type row struct {
+		ID         string     `json:"id"`
+		Title      string     `json:"title"`
+		HasDraft   *bool      `json:"has_draft"`
+		DraftTitle *string    `json:"draft_title"`
+		DraftAt    *time.Time `json:"draft_updated_at"`
+	}
+	var page struct {
+		Items []row `json:"items"`
+	}
+	if code := call(t, h, "GET", Prefix+"/entries?type=article", "", &page); code != http.StatusOK || len(page.Items) != 3 {
+		t.Fatalf("list = %d %+v", code, page)
+	}
+	for _, r := range page.Items {
+		switch r.ID {
+		case published.ID:
+			if r.Title != "Live title" || r.HasDraft == nil || !*r.HasDraft || r.DraftTitle == nil || *r.DraftTitle != "Edited title" || r.DraftAt == nil || !r.DraftAt.Equal(older.UpdatedAt) {
+				t.Errorf("drafted row = %+v", r)
+			}
+		case plain.ID:
+			if r.HasDraft == nil || *r.HasDraft || r.DraftTitle != nil || r.DraftAt != nil {
+				t.Errorf("row without a draft = %+v, want has_draft false and no draft_title or draft_updated_at", r)
+			}
+		}
+	}
+
+	if code := call(t, h, "GET", Prefix+"/entries?type=article&status=pending", "", &page); code != http.StatusOK {
+		t.Fatalf("pending = %d", code)
+	}
+	if len(page.Items) != 2 || page.Items[0].ID != fresh.ID || page.Items[1].ID != published.ID {
+		t.Fatalf("pending = %+v, want the newest draft first", page.Items)
+	}
+	if r := page.Items[0]; r.DraftTitle == nil || *r.DraftTitle != "Working title" {
+		t.Errorf("pending row = %+v", r)
+	}
+
+	if code := call(t, h, "GET", Prefix+"/entries?type=article&q=edited", "", &page); code != http.StatusOK || len(page.Items) != 0 {
+		t.Errorf("q matched a draft title: %d %+v", code, page.Items)
+	}
+
+	if code := call(t, h, "POST", Prefix+"/entries/"+published.ID+"/publish", token(older.UpdatedAt), nil); code != http.StatusOK {
+		t.Fatalf("publish = %d", code)
+	}
+	call(t, h, "GET", Prefix+"/entries?type=article&status=pending", "", &page)
+	if len(page.Items) != 1 || page.Items[0].ID != fresh.ID {
+		t.Errorf("pending after publish = %+v, want only the never-published entry", page.Items)
+	}
+
+	for _, query := range []string{"status=pending&q=x", "status=pending&order=created_at", "status=later"} {
+		if code := call(t, h, "GET", Prefix+"/entries?type=article&"+query, "", nil); code != http.StatusBadRequest {
+			t.Errorf("%s = %d, want 400", query, code)
+		}
+	}
+}
+
+// TestPendingNeedsAWorkingCopy: without one, rows carry no draft fields and
+// status=pending is refused.
+func TestPendingNeedsAWorkingCopy(t *testing.T) {
+	reg := content.NewRegistry()
+	_ = reg.Register(content.ContentType{Slug: "article", Singular: "Article", Plural: "Articles"})
+	store := &memEntries{byID: map[string]content.Entry{}, terms: map[string][]string{}}
+	svc := entrysvc.NewService(store, reg, sdk.NewIDGenerator(sdk.UUIDv7()), nil)
+	h := web.NewWebHandler()
+	f := newFakes()
+	Mount(h, Deps{Registry: reg, Entries: svc, Terms: f, Menus: f, Media: f, Inquiries: f}, nil)
+	call(t, h, "POST", Prefix+"/entries", `{"type":"article","title":"One"}`, nil)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", Prefix+"/entries?type=article", nil)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "has_draft") || strings.Contains(rec.Body.String(), "draft_title") {
+		t.Errorf("list without a working copy = %d %s, want no draft fields", rec.Code, rec.Body.String())
+	}
+	if code := call(t, h, "GET", Prefix+"/entries?type=article&status=pending", "", nil); code != http.StatusBadRequest {
+		t.Errorf("status=pending without a working copy = %d, want 400", code)
 	}
 }

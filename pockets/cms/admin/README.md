@@ -95,7 +95,7 @@ found, with no redirect.
 | Path | Screen |
 |---|---|
 | `/` | Home: every content type, with its list and a new entry |
-| `/content/{type}` | The type's entries: search (`q`), status and the orders the schema offers (the first is the server's default), kept in the URL query so Back restores them; "Load more"; "View on site" on a published row with a public URL |
+| `/content/{type}` | The type's entries: search (`q`, the live title only), status and the orders the schema offers (the first is the server's default), kept in the URL query so Back restores them; "Load more"; "View on site" on a published row with a public URL. With a working copy, a row with a saved draft is marked "Pending changes" and its Updated time is the draft's (a never-published entry lists under its working title), and the status filter's "Pending changes" lists those entries, newest draft first, with search and order hidden; choosing it clears search and order, and leaving it does not restore them (contract 0.7) |
 | `/content/{type}/new` | Create an entry from a title |
 | `/content/{type}/{id}` | The entry editor: autosave (the delay before a save shows quietly, unannounced), Publish, a full-size preview dialog (after any pending autosave lands, and not while the editor is stale or a save was refused; Reload, Close or Escape), "View on site" for a published entry (with pending changes it notes the link shows the live page), delete; tags ticked in the sidebar, and "Add tag" makes one in place |
 | `/settings/{type}` | A singleton type's settings (reserved; not built) |
@@ -116,7 +116,8 @@ The admin's browser leg starts `examples/cms` on a fresh local libsql file
 type with a field of every core kind) and `CMS_ADMIN_DIST` pointing at the
 bundle `e2e/build.mjs` writes for the base path `/studio`. It covers list,
 create, every field kind, save, reload, publish, the public page, a
-server-side field error, delete, tags (add, rename, slug, delete, and "Add tag"
+server-side field error, delete, pending changes (the row mark, the working
+title, the filter and its paging), tags (add, rename, slug, delete, and "Add tag"
 in the editor), the preview dialog (full viewport at 390 px too, Escape and
 Close returning focus), "View on site", a silent status region while typing,
 a keyboard-only pass, axe on every screen and the CSP:

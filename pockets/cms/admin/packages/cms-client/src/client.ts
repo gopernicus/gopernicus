@@ -5,7 +5,7 @@ import type {
   Draft,
   Entry,
   EntryInput,
-  EntryStatus,
+  EntryListStatus,
   EntrySummary,
   ErrorBody,
   Inquiry,
@@ -38,10 +38,10 @@ export interface ClientOptions {
 export interface EntryListQuery {
   /** The content type's slug. Required: the server lists one type at a time. */
   type: string;
-  status?: EntryStatus;
-  /** Case-insensitive title search. */
+  status?: EntryListStatus;
+  /** Case-insensitive search of the live title only, never a working copy's. Not with status "pending". */
   q?: string;
-  /** "field" or "field:asc|desc", from the server's allow-list. */
+  /** "field" or "field:asc|desc", from the server's allow-list. Not with status "pending". */
   order?: string;
   cursor?: string;
   limit?: number;

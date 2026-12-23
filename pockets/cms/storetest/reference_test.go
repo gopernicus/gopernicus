@@ -119,6 +119,85 @@ func (r refDrafts) DeleteDraft(_ context.Context, entryID string, expected time.
 	return nil
 }
 
+func (r refDrafts) GetDrafts(_ context.Context, entryIDs []string) (map[string]content.Draft, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := map[string]content.Draft{}
+	for _, id := range entryIDs {
+		if d, ok := r.drafts[id]; ok {
+			out[id] = d
+		}
+	}
+	return out, nil
+}
+
+// draftOrderField is the cursor order field ListDrafts pages by.
+const draftOrderField = "updated_at"
+
+func (r refDrafts) ListDrafts(_ context.Context, q content.DraftQuery) (list.Page[content.Draft], error) {
+	req := list.Request{Cursor: q.Cursor, Limit: q.Limit}
+	if err := req.Validate(); err != nil {
+		return list.Page[content.Draft]{}, err
+	}
+	cur, err := list.DecodeCursor(q.Cursor, draftOrderField)
+	if err != nil {
+		return list.Page[content.Draft]{}, err
+	}
+	var cv time.Time
+	if cur != nil {
+		var ok bool
+		if cv, ok = cur.OrderValue.(time.Time); !ok {
+			return list.Page[content.Draft]{}, fmt.Errorf("cursor order value must be a timestamp: %w", sdk.ErrInvalidInput)
+		}
+	}
+	r.mu.RLock()
+	var all []content.Draft
+	for id, d := range r.drafts {
+		if e, ok := r.entries[id]; ok && e.Type == q.Type {
+			all = append(all, d)
+		}
+	}
+	r.mu.RUnlock()
+	sort.Slice(all, func(i, j int) bool {
+		if !all[i].UpdatedAt.Equal(all[j].UpdatedAt) {
+			return all[i].UpdatedAt.After(all[j].UpdatedAt)
+		}
+		return all[i].EntryID > all[j].EntryID
+	})
+	// after reports d strictly after the cursor in (updated_at, entry_id) descending order.
+	after := func(d content.Draft) bool {
+		return cur == nil || d.UpdatedAt.Before(cv) || d.UpdatedAt.Equal(cv) && d.EntryID < cur.PK
+	}
+	var forward, before []content.Draft
+	for _, d := range all {
+		if after(d) {
+			forward = append(forward, d)
+		} else {
+			before = append(before, d)
+		}
+	}
+	limit := req.NormalizedLimit(list.Limits{})
+	if len(forward) > limit+1 {
+		forward = forward[:limit+1]
+	}
+	encode := func(d content.Draft) (string, error) {
+		return list.EncodeCursor(draftOrderField, d.UpdatedAt, d.EntryID)
+	}
+	pg, err := list.TrimPage(forward, limit, encode)
+	if err != nil {
+		return list.Page[content.Draft]{}, err
+	}
+	if cur != nil {
+		if len(before) > limit+1 {
+			before = before[len(before)-limit-1:]
+		}
+		if err := list.MarkPrevPage(&pg, before, limit, encode); err != nil {
+			return list.Page[content.Draft]{}, err
+		}
+	}
+	return pg, nil
+}
+
 type refRevisions struct{ *reference }
 
 func (r refRevisions) AppendRevision(_ context.Context, rev content.Revision) (content.Revision, error) {

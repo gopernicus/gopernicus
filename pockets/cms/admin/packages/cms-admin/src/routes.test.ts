@@ -65,6 +65,8 @@ test("list filters read from and write to the query", () => {
   assert.equal(listSearch({ q: "a b&c", status: "published", order: "created_at:asc" }, orders), "?q=a+b%26c&status=published&order=created_at%3Aasc");
   const f = { q: "x/y", status: "draft", order: "created_at:asc" } as const;
   assert.deepEqual(listFilters(listSearch(f, orders), orders), f);
+  assert.deepEqual(listFilters("?status=pending&q=x&order=created_at:asc", orders), { q: "", status: "pending", order: "created_at:desc" }, "pending takes no search or order");
+  assert.equal(listSearch({ q: "x", status: "pending", order: "created_at:asc" }, orders), "?status=pending");
 });
 
 test("a host's row joins the table", () => {

@@ -312,6 +312,81 @@ test("list: search, status filter, order and load more", async ({ page }, info) 
   await expectNoCspViolations(page);
 });
 
+test("pending changes: marked rows, the working title, and the Pending changes filter", async ({ page }, info) => {
+  const run = unique(info);
+  const liveTitle = `Pending live ${run}`;
+  const live = await apiPost<{ id: string }>(page, "/entries", { type: "article", title: liveTitle, status: "published" });
+  const fresh = await apiPost<{ id: string }>(page, "/entries", { type: "article", title: `Pending placeholder ${run}` });
+  const workingTitle = `Pending working ${run}`;
+  const put = await page.request.put(`${API}/entries/${fresh.id}/draft`, { data: { title: workingTitle }, headers: JSON_HEADERS });
+  expect(put.ok(), await put.text()).toBe(true);
+
+  // A draft-only edit of the live entry: the list keeps its live title and marks it.
+  await open(page, `/content/article/${live.id}`);
+  await expect(heading(page, liveTitle)).toBeVisible();
+  await page.locator("#gp-entry-title").fill(`${liveTitle} (edited)`);
+  await expect(page.getByTestId("editor-state")).toHaveText(/^Draft saved \d/);
+  await page.getByRole("navigation", { name: "Admin" }).getByRole("link", { name: "Articles" }).click();
+  await expect(heading(page, "Articles")).toBeVisible();
+  const searched = page.waitForResponse((r) => new URL(r.url()).searchParams.get("q") === run);
+  await page.getByLabel("Search titles").fill(run);
+  await searched;
+  const rows = page.locator("tbody tr");
+  const liveRow = rows.filter({ has: page.getByRole("rowheader").getByRole("link", { name: liveTitle, exact: true }) });
+  await expect(liveRow).toContainText("Pending changes");
+  // A never-published entry lists under its working title; search matched its live one.
+  await expect(rows.getByRole("link", { name: workingTitle, exact: true })).toHaveCount(1);
+  await expectAxeClean(page);
+
+  // The filter lists drafted entries, newest draft first, without search or order.
+  await page.getByLabel("Status").selectOption("pending");
+  await expect(page).toHaveURL((u) => u.searchParams.get("status") === "pending" && !u.searchParams.has("q"));
+  await expect(page.getByLabel("Search titles")).toHaveCount(0);
+  await expect(page.getByLabel("Order")).toHaveCount(0);
+  await expect(rows.first().getByRole("rowheader").getByRole("link")).toHaveText(liveTitle);
+  await expect(rows.first()).toContainText("Pending changes");
+  const freshRow = rows.filter({ has: page.getByRole("link", { name: workingTitle, exact: true }) });
+  await expect(freshRow).toContainText("Pending changes");
+  // Drafted rows show when the draft was saved, newest first.
+  const times = await rows.locator("time").evaluateAll((els) => els.slice(0, 2).map((el) => Date.parse(el.getAttribute("datetime")!)));
+  expect(times[0]).toBeGreaterThanOrEqual(times[1]!);
+  await expect(rows.first().getByRole("cell").nth(1)).toContainText("Draft saved");
+  await expectAxeClean(page);
+
+  // The pending list pages like every list.
+  const paged = await (await page.request.get(`${API}/entries?type=article&status=pending&limit=1`)).json();
+  expect(paged.items).toHaveLength(1);
+  expect(paged.items[0].id).toBe(live.id);
+  expect(paged.has_more).toBe(true);
+  const next = await (await page.request.get(`${API}/entries?type=article&status=pending&limit=1&cursor=${encodeURIComponent(paged.next_cursor)}`)).json();
+  expect(next.items[0].id).toBe(fresh.id);
+
+  // Publishing takes the entry off the filter.
+  await rows.first().getByRole("rowheader").getByRole("link").click();
+  await page.getByRole("button", { name: "Publish changes" }).click();
+  await expect(heading(page, `${liveTitle} (edited)`)).toBeVisible();
+  await page.goBack();
+  await expect(page.getByLabel("Status")).toHaveValue("pending");
+  await expect(freshRow).toHaveCount(1);
+  await expect(rows.filter({ hasText: liveTitle })).toHaveCount(0);
+
+  // Leaving Pending changes brings search and order back, cleared.
+  await page.getByLabel("Status").selectOption("");
+  await expect(page.getByLabel("Search titles")).toHaveValue("");
+  await expect(page.getByLabel("Order")).toBeVisible();
+  await expectNoCspViolations(page);
+});
+
+test("pending changes: an empty filter says so", async ({ page }) => {
+  // Other runs share the database and leave drafts, so the answer is fixed here.
+  await page.route((u) => u.pathname === `${API}/entries` && u.searchParams.get("status") === "pending",
+    (route) => route.fulfill({ json: { items: [] } }));
+  await open(page, "/content/page?status=pending");
+  await expect(heading(page, "Pages")).toBeVisible();
+  await expect(page.getByText("No pages have pending changes.")).toBeVisible();
+  await expectNoCspViolations(page);
+});
+
 test("keyboard only: create, save, publish and delete an article", async ({ page, browserName }, info) => {
   // macOS WebKit, like Safari by default, moves Tab only between form fields;
   // Option+Tab reaches links and buttons.
