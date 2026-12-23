@@ -6,6 +6,7 @@ import (
 	tursodb "github.com/gopernicus/gopernicus/integrations/datastores/turso"
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/media"
 	"github.com/gopernicus/gopernicus/sdk"
+	"github.com/gopernicus/gopernicus/sdk/pkg/list"
 )
 
 // AssetStore implements media.AssetRepository (metadata) over a libSQL database.
@@ -85,23 +86,23 @@ func (s *AssetStore) Get(ctx context.Context, id string) (media.Asset, error) {
 	return row.toDomain(), nil
 }
 
-// List returns all assets, newest first.
-func (s *AssetStore) List(ctx context.Context) ([]media.Asset, error) {
-	const q = `SELECT ` + assetColumns + ` FROM assets ORDER BY created_at DESC, id DESC`
-	rows, err := s.db.Query(ctx, q)
+// List returns a page of the assets matching q, in the resolved order (default
+// created_at DESC, id DESC); idx_assets_created (0027) is its access path.
+func (s *AssetStore) List(ctx context.Context, q media.AssetQuery) (list.Page[media.Asset], error) {
+	lq := tursodb.ListQuery[assetRow]{
+		BaseSQL:      `SELECT ` + assetColumns + ` FROM assets`,
+		OrderFields:  media.OrderFields,
+		DefaultOrder: media.DefaultOrder,
+		SearchFields: media.SearchFields,
+		PK:           "id",
+		OrderValueOf: func(r assetRow, _ string) any { return r.CreatedAt.Time },
+		PKOf:         func(r assetRow) string { return r.ID },
+	}
+	page, err := tursodb.List(ctx, s.db, lq, q.Request)
 	if err != nil {
-		return nil, err
+		return list.Page[media.Asset]{}, err
 	}
-	defer rows.Close()
-	var out []media.Asset
-	for rows.Next() {
-		row, err := tursodb.ScanStruct[assetRow](rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, row.toDomain())
-	}
-	return out, tursodb.MapError(rows.Err())
+	return list.MapPage(page, assetRow.toDomain), nil
 }
 
 // GetMany returns the assets with the given ids, keyed by id.

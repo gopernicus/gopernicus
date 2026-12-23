@@ -145,6 +145,17 @@ export function listSearch(f: ListFilters, orders: readonly string[]): string {
   return s ? "?" + s : "";
 }
 
+/** The media library's filename search in its query string, trimmed; "" when none. */
+export function mediaQuery(search: string): string {
+  return (new URLSearchParams(search).get("q") ?? "").trim();
+}
+
+/** The media library's query string ("" or "?q=…") for a filename search. */
+export function mediaSearch(q: string): string {
+  const t = q.trim();
+  return t ? "?" + new URLSearchParams({ q: t }).toString() : "";
+}
+
 /** A base path without a trailing slash; "/" and "" both mean the site root (""). */
 export function normalizeBase(basePath: string): string {
   const b = trimTrailingSlashes(basePath);

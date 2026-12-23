@@ -243,7 +243,8 @@ func (f *fakeMenuSvc) RemoveMenuItem(context.Context, string) error { return nil
 // --- fakeMediaSvc ---
 
 type fakeMediaSvc struct {
-	listFn   func(ctx context.Context) ([]media.Asset, error)
+	listFn   func(ctx context.Context, q media.AssetQuery) (list.Page[media.Asset], error)
+	getFn    func(ctx context.Context, id string) (media.Asset, error)
 	openFn   func(ctx context.Context, id string) (media.Asset, io.ReadCloser, error)
 	uploadFn func(ctx context.Context, filename, contentType string, size int64, r io.Reader) (media.Asset, error)
 	manyFn   func(ctx context.Context, ids []string) (map[string]media.Asset, error)
@@ -263,14 +264,17 @@ func (f *fakeMediaSvc) Upload(ctx context.Context, filename, contentType string,
 	}
 	return media.Asset{}, nil
 }
-func (f *fakeMediaSvc) GetAsset(context.Context, string) (media.Asset, error) {
+func (f *fakeMediaSvc) GetAsset(ctx context.Context, id string) (media.Asset, error) {
+	if f.getFn != nil {
+		return f.getFn(ctx, id)
+	}
 	return media.Asset{}, nil
 }
-func (f *fakeMediaSvc) ListAssets(ctx context.Context) ([]media.Asset, error) {
+func (f *fakeMediaSvc) ListAssets(ctx context.Context, q media.AssetQuery) (list.Page[media.Asset], error) {
 	if f.listFn != nil {
-		return f.listFn(ctx)
+		return f.listFn(ctx, q)
 	}
-	return nil, nil
+	return list.Page[media.Asset]{}, nil
 }
 func (f *fakeMediaSvc) OpenAsset(ctx context.Context, id string) (media.Asset, io.ReadCloser, error) {
 	if f.openFn != nil {

@@ -168,6 +168,31 @@
    * and actions on one row (wrapping when narrow) above the framed page. The
    * kit's .gp-dialog rules keep scroll gestures inside it.
    */
+  .gp-admin__subtitle { font-size: 1.125rem; margin: 0; }
+  .gp-media__upload { max-inline-size: 48rem; margin-block-end: 1rem; }
+  .gp-uploads { list-style: none; margin: 0; padding: 0; border-block-start: 1px solid var(--gp-border); }
+  .gp-uploads__row {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem;
+    padding-block: 0.5rem; border-block-end: 1px solid var(--gp-border);
+  }
+  .gp-uploads__name { font-weight: 500; overflow-wrap: anywhere; flex: 1 1 12rem; }
+  .gp-uploads__state { color: var(--gp-muted); font-size: 0.875em; }
+  .gp-uploads__progress { inline-size: 8rem; accent-color: var(--gp-accent); }
+  .gp-uploads__error, .gp-uploads__alt { flex-basis: 100%; margin: 0; }
+  .gp-uploads__alt { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+  .gp-uploads__alt .gp-input { flex: 1 1 14rem; }
+  .gp-uploads__alt > p { flex-basis: 100%; }
+  .gp-media__grid { grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); margin-block-end: 1rem; }
+  .gp-media__preview img { display: block; max-inline-size: 100%; block-size: auto; max-block-size: 50vh; object-fit: contain; }
+  .gp-media__preview .gp-asset__tile { max-inline-size: 12rem; }
+  .gp-media__facts { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 1rem; margin-block: var(--gp-gap); }
+  .gp-media__facts dt { font-weight: 600; }
+  .gp-media__facts dd { margin: 0; overflow-wrap: anywhere; }
+  .gp-media__row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+  .gp-media__row .gp-input { flex: 1 1 14rem; }
+  .gp-media__copy { display: inline-flex; align-items: center; gap: 0.5rem; }
+  .gp-media__tip { color: var(--gp-muted); font-size: 0.875em; }
+
   .gp-dialog.gp-preview {
     box-sizing: border-box; inline-size: 100%; block-size: 100%; max-inline-size: none; max-block-size: none;
     margin: 0; border: 0; border-radius: 0; padding: 0.75rem 1rem;

@@ -10,12 +10,17 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/gopernicus/gopernicus/pockets/cms/domain/content"
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/media"
 	"github.com/gopernicus/gopernicus/pockets/cms/internal/logic/mediasvc"
 	"github.com/gopernicus/gopernicus/sdk"
+	"github.com/gopernicus/gopernicus/sdk/pkg/list"
+	"github.com/gopernicus/gopernicus/sdk/pkg/web"
 )
 
 var (
@@ -30,7 +35,13 @@ var (
 func TestMedia_LibraryAndServe(t *testing.T) {
 	asset := media.Asset{ID: "a1", Filename: "logo.png", ContentType: "image/png", Size: 9, StorageKey: "assets/a1/logo.png"}
 	svc := &fakeMediaSvc{
-		listFn: func(ctx context.Context) ([]media.Asset, error) { return []media.Asset{asset}, nil },
+		listFn: func(ctx context.Context, q media.AssetQuery) (list.Page[media.Asset], error) {
+			// One page at list.MaxLimit, newest first (the default order).
+			if q.Limit != list.MaxLimit || q.Cursor != "" || q.Search != "" || q.Order != (list.Order{}) {
+				t.Errorf("library query = %+v, want one page at list.MaxLimit", q)
+			}
+			return list.Items([]media.Asset{asset}), nil
+		},
 		openFn: func(ctx context.Context, id string) (media.Asset, io.ReadCloser, error) {
 			return asset, io.NopCloser(strings.NewReader("PNG-BYTES")), nil
 		},
@@ -300,12 +311,12 @@ func (m *memAssets) UpdateAlt(_ context.Context, id, alt string) (media.Asset, e
 	m.byID[id] = a
 	return a, nil
 }
-func (m *memAssets) List(context.Context) ([]media.Asset, error) {
+func (m *memAssets) List(context.Context, media.AssetQuery) (list.Page[media.Asset], error) {
 	out := make([]media.Asset, 0, len(m.byID))
 	for _, a := range m.byID {
 		out = append(out, a)
 	}
-	return out, nil
+	return list.Items(out), nil
 }
 func (m *memAssets) Delete(_ context.Context, id string) error {
 	delete(m.byID, id)
@@ -333,4 +344,82 @@ func (m *memBlobs) Download(_ context.Context, path string) (io.ReadCloser, erro
 func (m *memBlobs) Delete(_ context.Context, path string) error {
 	delete(m.data, path)
 	return nil
+}
+
+// formViews captures the entry form model the edit page renders.
+type formViews struct {
+	stubViews
+	got *EntryFormModel
+}
+
+func (v formViews) EntryForm(m EntryFormModel) web.Renderer {
+	*v.got = m
+	return v.stubViews.EntryForm(m)
+}
+
+// TestEntryForm_ImageOlderThanThePageStaysSelected pins the goth image select
+// past list.MaxLimit assets: an entry whose image is older than the one page
+// the form lists still has it selected, so saving the form keeps it. An image
+// that no longer exists is left out, as before.
+func TestEntryForm_ImageOlderThanThePageStaysSelected(t *testing.T) {
+	base := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	var assets []media.Asset // newest first
+	for i := list.MaxLimit; i >= 0; i-- {
+		id := "a" + strconv.Itoa(i)
+		assets = append(assets, media.Asset{ID: id, Filename: id + ".png", ContentType: "image/png", CreatedAt: base.Add(time.Duration(i) * time.Minute)})
+	}
+	oldest := assets[len(assets)-1]
+	svc := &fakeMediaSvc{
+		listFn: func(_ context.Context, q media.AssetQuery) (list.Page[media.Asset], error) {
+			return list.Page[media.Asset]{Items: assets[:q.Limit], HasMore: true, NextCursor: "more"}, nil
+		},
+		getFn: func(_ context.Context, id string) (media.Asset, error) {
+			for _, a := range assets {
+				if a.ID == id {
+					return a, nil
+				}
+			}
+			return media.Asset{}, sdk.ErrNotFound
+		},
+	}
+	reg := content.NewRegistry()
+	if err := reg.Register(content.ContentType{Slug: "gallery", Singular: "Gallery", Plural: "Galleries", Templates: []string{"default"},
+		Fields: []content.FieldDef{{Key: "hero", Kind: content.KindImage}}}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name, image string
+		wantFirst   SelectOption
+		wantLen     int
+	}{
+		{"older than the page", oldest.ID, SelectOption{Value: oldest.ID, Label: oldest.Filename, Selected: true}, list.MaxLimit + 1},
+		{"deleted", "gone", SelectOption{Value: assets[0].ID, Label: assets[0].Filename}, list.MaxLimit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := content.Entry{ID: "e1", Type: "gallery", Title: "Pictures", Fields: map[string]content.Value{"hero": {Kind: content.KindImage, Raw: tc.image}}}
+			entries := &fakeEntrySvc{getFn: func(context.Context, string) (content.Entry, error) { return entry, nil }}
+			var got EntryFormModel
+			h := BuildRouter(reg, entries, &fakeTaxo{}, &fakeMenuSvc{}, svc, &fakeContactSvc{}, nil, slog.New(slog.DiscardHandler),
+				WithViews(formViews{got: &got}), WithAdminUngated())
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest("GET", "/galleries/e1/edit", nil))
+			if rec.Code != http.StatusOK || len(got.Fields) != 1 {
+				t.Fatalf("edit = %d, fields %+v", rec.Code, got.Fields)
+			}
+			opts := got.Fields[0].Options
+			if len(opts) != tc.wantLen || opts[0] != tc.wantFirst {
+				t.Fatalf("options: %d, first %+v; want %d, first %+v", len(opts), opts[0], tc.wantLen, tc.wantFirst)
+			}
+			selected := 0
+			for _, o := range opts {
+				if o.Selected {
+					selected++
+				}
+			}
+			if want := map[bool]int{true: 1, false: 0}[tc.image == oldest.ID]; selected != want {
+				t.Errorf("%d options selected, want %d", selected, want)
+			}
+		})
+	}
 }

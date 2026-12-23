@@ -47,6 +47,13 @@ export interface EntryListQuery {
   limit?: number;
 }
 
+export interface MediaListQuery {
+  /** Case-insensitive literal search of the filename. */
+  q?: string;
+  cursor?: string;
+  limit?: number;
+}
+
 export interface ContractCheck {
   server: string;
   client: string;
@@ -164,7 +171,8 @@ export function createClient(options: ClientOptions = {}) {
     },
 
     media: {
-      list: () => get<Items<Asset>>("/media"),
+      /** A page of assets, newest first. */
+      list: (query: MediaListQuery = {}) => get<Page<Asset>>("/media" + search(query)),
       get: (assetId: string) => get<Asset>(`/media/${id(assetId)}`),
       /** Uploads one file. The server sniffs its type and measures images. */
       upload(file: Blob, filename?: string): Promise<Asset> {

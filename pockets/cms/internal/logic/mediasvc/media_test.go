@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/media"
 	"github.com/gopernicus/gopernicus/sdk"
+	"github.com/gopernicus/gopernicus/sdk/pkg/list"
 )
 
 // fakeAssets is an in-memory AssetRepository.
@@ -48,13 +50,13 @@ func (f *fakeAssets) UpdateAlt(_ context.Context, id, alt string) (media.Asset, 
 	f.byID[id] = a
 	return a, nil
 }
-func (f *fakeAssets) List(ctx context.Context) ([]media.Asset, error) {
+func (f *fakeAssets) List(ctx context.Context, _ media.AssetQuery) (list.Page[media.Asset], error) {
 	var out []media.Asset
 	for _, a := range f.byID {
 		out = append(out, a)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
-	return out, nil
+	return list.Items(out), nil
 }
 func (f *fakeAssets) Delete(ctx context.Context, id string) error {
 	delete(f.byID, id)
@@ -119,8 +121,8 @@ func TestMedia_UploadOpenDelete(t *testing.T) {
 	}
 
 	// List has it.
-	if list, _ := svc.ListAssets(ctx); len(list) != 1 {
-		t.Errorf("expected 1 asset, got %d", len(list))
+	if page, _ := svc.ListAssets(ctx, media.AssetQuery{}); len(page.Items) != 1 {
+		t.Errorf("expected 1 asset, got %d", len(page.Items))
 	}
 
 	// Delete removes bytes + metadata.
@@ -163,6 +165,9 @@ func TestMedia_UploadPolicy(t *testing.T) {
 
 	if err := svc.SetUploadPolicy(UploadPolicy{AllowedMediaTypes: []string{"IMAGE/PNG", "application/pdf; charset=binary"}}); err != nil {
 		t.Fatalf("SetUploadPolicy: %v", err)
+	}
+	if got := svc.AllowedMediaTypes(); !slices.Equal(got, []string{"image/png", "application/pdf"}) {
+		t.Errorf("AllowedMediaTypes = %q, want the parsed list", got)
 	}
 
 	// Listed types are stored; parsing makes case and parameters irrelevant.

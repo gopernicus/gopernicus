@@ -19,6 +19,7 @@ import (
 
 	"github.com/gopernicus/gopernicus/pockets/cms/domain/media"
 	"github.com/gopernicus/gopernicus/sdk"
+	"github.com/gopernicus/gopernicus/sdk/pkg/list"
 )
 
 // dimensionBytes bounds how much of an upload is kept to read its width and
@@ -140,9 +141,15 @@ func (s *MediaService) GetAsset(ctx context.Context, id string) (media.Asset, er
 	return s.assets.Get(ctx, id)
 }
 
-// ListAssets returns all assets, newest first.
-func (s *MediaService) ListAssets(ctx context.Context) ([]media.Asset, error) {
-	return s.assets.List(ctx)
+// ListAssets returns a page of the assets matching q, newest first by default.
+func (s *MediaService) ListAssets(ctx context.Context, q media.AssetQuery) (list.Page[media.Asset], error) {
+	return s.assets.List(ctx, q)
+}
+
+// AllowedMediaTypes returns a copy of the upload allow-list SetUploadPolicy
+// installed, each entry as mime.ParseMediaType reads it.
+func (s *MediaService) AllowedMediaTypes() []string {
+	return slices.Clone(s.allowed)
 }
 
 // OpenAsset returns the asset metadata and an open reader for its bytes. The

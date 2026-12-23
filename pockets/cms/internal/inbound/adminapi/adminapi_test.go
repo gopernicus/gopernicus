@@ -321,14 +321,14 @@ func TestSchemaCapabilities(t *testing.T) {
 	plain := entrysvc.NewService(&memEntries{byID: map[string]content.Entry{}, terms: map[string][]string{}}, reg, sdk.IDGenerator{}, nil)
 	themed := web.NewWebHandler()
 	f := newFakes()
-	Mount(themed, Deps{Registry: reg, Entries: plain, Terms: f, Menus: f, Media: f, Inquiries: f, PreviewPath: "/admin/preview"}, nil)
+	Mount(themed, Deps{Registry: reg, Entries: plain, Terms: f, Menus: f, Media: f, Inquiries: f, PreviewPath: "/admin/preview", MaxUploadBytes: 1 << 20}, nil)
 	for _, tc := range []struct {
 		name string
 		h    http.Handler
 		want string
 	}{
-		{"working copy, no theme", newAPI(t), `{"working_copy":true,"preview":false}`},
-		{"theme, no working copy", themed, `{"working_copy":false,"preview":true,"preview_path":"/admin/preview"}`},
+		{"working copy, no theme, default upload cap", newAPI(t), `{"working_copy":true,"preview":false,"upload":{"max_bytes":33554432,"allowed_types":["image/png"]}}`},
+		{"theme, no working copy, host upload cap", themed, `{"working_copy":false,"preview":true,"preview_path":"/admin/preview","upload":{"max_bytes":1048576,"allowed_types":["image/png"]}}`},
 	} {
 		var out struct {
 			Capabilities json.RawMessage `json:"capabilities"`

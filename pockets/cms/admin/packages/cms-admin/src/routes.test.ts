@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { absolutePath, appPath, listFilters, listSearch, matchRoute, normalizeBase, routePath, routeTable, type Route } from "./routes.ts";
+import { absolutePath, appPath, listFilters, listSearch, matchRoute, mediaQuery, mediaSearch, normalizeBase, routePath, routeTable, type Route } from "./routes.ts";
 
 test("matchRoute maps every route and falls back to Not found", () => {
   assert.deepEqual(matchRoute("/"), { name: "home" });
@@ -91,4 +91,14 @@ test("appPath keeps in-app paths and leaves the server's routes alone", () => {
   assert.equal(appPath("/studio", "/studio/api/schema"), null);
   assert.equal(appPath("/studio", "/studio/preview/1"), null);
   assert.equal(appPath("/studio", "/studio/apiary"), "/apiary");
+});
+
+test("the media library's filename search lives in q", () => {
+  assert.equal(mediaQuery(""), "");
+  assert.equal(mediaQuery("?q=+logo+png+"), "logo png");
+  assert.equal(mediaQuery("?other=1"), "");
+  assert.equal(mediaSearch(""), "");
+  assert.equal(mediaSearch("  "), "");
+  assert.equal(mediaSearch(" logo & co "), "?q=logo+%26+co");
+  assert.equal(mediaQuery(mediaSearch("100% a_b")), "100% a_b");
 });

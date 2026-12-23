@@ -51,7 +51,7 @@ const (
 	// ContractVersion is the admin API contract the schema endpoint reports.
 	// Admin clients check it at startup: a major mismatch blocks, a minor
 	// drift warns.
-	ContractVersion = "0.7"
+	ContractVersion = "0.8"
 
 	// maxEntryBodyBytes bounds an entry write's JSON. The registry caps each
 	// field value at content.MaxFieldValueBytes; this leaves room for several.
@@ -113,7 +113,8 @@ type menuService interface {
 type mediaService interface {
 	Upload(ctx context.Context, filename, contentType string, size int64, reader io.Reader) (media.Asset, error)
 	GetAsset(ctx context.Context, id string) (media.Asset, error)
-	ListAssets(ctx context.Context) ([]media.Asset, error)
+	ListAssets(ctx context.Context, q media.AssetQuery) (list.Page[media.Asset], error)
+	AllowedMediaTypes() []string
 	UpdateAlt(ctx context.Context, id, alt string) (media.Asset, error)
 	DeleteAsset(ctx context.Context, id string) error
 }

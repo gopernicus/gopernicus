@@ -85,6 +85,13 @@
   .gp-grid { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr)); gap: 0.5rem; }
   .gp-asset { display: grid; gap: 0.25rem; inline-size: 100%; padding: 0.25rem; font: inherit; font-size: 0.8125em; border: 1px solid var(--gp-border); border-radius: var(--gp-radius); background: var(--gp-surface); color: var(--gp-text); cursor: pointer; }
   .gp-asset img { inline-size: 100%; block-size: 6rem; object-fit: cover; }
+  .gp-asset__tile { display: grid; gap: 0.25rem; min-inline-size: 0; }
+  .gp-asset__file {
+    display: grid; place-items: center; block-size: 6rem; font-weight: 600; letter-spacing: 0.05em;
+    border-radius: calc(var(--gp-radius) / 2); background: color-mix(in oklab, currentColor 8%, var(--gp-surface));
+  }
+  .gp-asset__name { overflow-wrap: anywhere; text-align: start; }
+  .gp-picker__more { margin-block-start: 0.5rem; }
 
   .gp-unknown pre { overflow: auto; max-block-size: 12rem; margin: 0; }
 

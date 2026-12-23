@@ -8,6 +8,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/gopernicus/gopernicus/pockets/cms/internal/logic/taxonomysvc"
 	"github.com/gopernicus/gopernicus/sdk"
 	"github.com/gopernicus/gopernicus/sdk/capabilities/cacher"
+	"github.com/gopernicus/gopernicus/sdk/pkg/list"
 )
 
 // pngBytes is the start of a PNG file: enough for content sniffing.
@@ -34,6 +36,7 @@ type fakes struct {
 	items     map[string]menus.MenuItem
 	assets    map[string]media.Asset
 	uploaded  string // the content type the last Upload received
+	listed    media.AssetQuery
 	inquiries []messaging.Inquiry
 }
 
@@ -243,15 +246,26 @@ func (f *fakes) GetAsset(_ context.Context, id string) (media.Asset, error) {
 	return a, nil
 }
 
-func (f *fakes) ListAssets(context.Context) ([]media.Asset, error) {
+// ListAssets records q and answers every asset whose filename matches q's
+// search; a limit below the count answers the first limit with a cursor.
+func (f *fakes) ListAssets(_ context.Context, q media.AssetQuery) (list.Page[media.Asset], error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.listed = q
 	var out []media.Asset
 	for _, a := range f.assets {
-		out = append(out, a)
+		if list.MatchesSearch(a.Filename, q.Search) {
+			out = append(out, a)
+		}
 	}
-	return out, nil
+	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
+	if q.Limit > 0 && len(out) > q.Limit {
+		return list.Page[media.Asset]{Items: out[:q.Limit], NextCursor: "next", HasMore: true}, nil
+	}
+	return list.Items(out), nil
 }
+
+func (f *fakes) AllowedMediaTypes() []string { return []string{"image/png"} }
 
 func (f *fakes) UpdateAlt(_ context.Context, id, alt string) (media.Asset, error) {
 	f.mu.Lock()
@@ -453,6 +467,26 @@ func TestMedia(t *testing.T) {
 	var page itemsJSON[assetJSON]
 	if code := call(t, h, "GET", Prefix+"/media", "", &page); code != http.StatusOK || len(page.Items) != 1 {
 		t.Fatalf("list = %d %+v", code, page)
+	}
+	if rec := upload(t, h, "banner.png", "image/png", pngBytes); rec.Code != http.StatusCreated {
+		t.Fatalf("second upload = %d", rec.Code)
+	}
+	var paged struct {
+		Items      []assetJSON `json:"items"`
+		NextCursor string      `json:"next_cursor"`
+		HasMore    bool        `json:"has_more"`
+	}
+	if code := call(t, h, "GET", Prefix+"/media?limit=1&cursor=c1&q=PNG", "", &paged); code != http.StatusOK || len(paged.Items) != 1 || !paged.HasMore || paged.NextCursor != "next" {
+		t.Fatalf("paged list = %d %+v", code, paged)
+	}
+	if f.listed.Limit != 1 || f.listed.Cursor != "c1" || f.listed.Search != "PNG" || f.listed.Order != (list.Order{}) {
+		t.Errorf("list query = %+v, want limit 1, cursor c1, search PNG and the default order", f.listed)
+	}
+	if code := call(t, h, "GET", Prefix+"/media?limit=-1", "", nil); code != http.StatusBadRequest {
+		t.Errorf("negative limit = %d, want 400", code)
+	}
+	if code := call(t, h, "DELETE", Prefix+"/media/a2", "", nil); code != http.StatusNoContent {
+		t.Fatalf("delete second = %d", code)
 	}
 	if code := call(t, h, "DELETE", Prefix+"/media/a1", "", nil); code != http.StatusNoContent {
 		t.Fatalf("delete = %d", code)

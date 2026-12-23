@@ -11,6 +11,7 @@ import { matchRoute, normalizeBase, routePath } from "./routes.ts";
 import { EntryEditor } from "./screens/EntryEditor.tsx";
 import { EntryList } from "./screens/EntryList.tsx";
 import { Home } from "./screens/Home.tsx";
+import { Media } from "./screens/Media.tsx";
 import { NewEntry } from "./screens/NewEntry.tsx";
 import { NotFound } from "./screens/NotFound.tsx";
 import { Tags } from "./screens/Tags.tsx";
@@ -160,11 +161,12 @@ function Screens() {
       return editableType(schema, route.type) ? <NewEntry key={path} type={route.type} /> : <NotFound key={path} />;
     case "edit":
       return editableType(schema, route.type) ? <EntryEditor key={path} type={route.type} id={route.id} /> : <NotFound key={path} />;
+    case "media":
+      return <Media key={path} />;
     case "tags":
       return <Tags key={path} />;
     // Reserved for screens still to come: Not found until each is built.
     case "settings":
-    case "media":
     case "menus":
     case "menu":
     case "inquiries":
@@ -225,6 +227,9 @@ function Shell({ branding, name, schema, children }: {
               </>
             )}
             <ul className="gp-admin__nav-fixed">
+              <li>
+                <a href={href(routePath({ name: "media" }))} aria-current={current.name === "media" ? "page" : undefined}>Media</a>
+              </li>
               <li>
                 <a href={href(routePath({ name: "tags" }))} aria-current={current.name === "tags" ? "page" : undefined}>Tags</a>
               </li>
