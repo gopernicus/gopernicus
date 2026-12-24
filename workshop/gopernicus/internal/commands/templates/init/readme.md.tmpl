@@ -49,9 +49,24 @@ Then `make run` (or `APP_RUNTIME_MODE=development go run ./cmd/server`) and hit
 
 ### Local framework development
 
-To develop against a local gopernicus checkout instead of the tags, point each
-module at it with a replace directive (drop these before relying on tagged
-resolution again):
+To use a local checkout without changing the release pins in `go.mod`, create
+an uncommitted workspace in the host root. For a newly scaffolded host, first
+resolve the published dependencies so the standalone build has a `go.sum`:
+
+```sh
+GOWORK=off go mod tidy
+go work init . /abs/path/to/gopernicus/sdk{{if .HasDB}} /abs/path/to/gopernicus/{{.ConnectorRel}}{{end}}
+go build ./...
+GOWORK=off go build ./...
+```
+
+The first build uses the local modules; the second ignores `go.work` and
+checks the published versions. If the host already has a workspace, use
+`go work use` instead of `go work init` to add the same modules. Keep
+`go.work` and `go.work.sum` local to your checkout.
+
+Alternatively, point each module at the checkout with a `replace` directive
+(drop these before checking the tagged versions):
 
 ```
 go mod edit -replace github.com/gopernicus/gopernicus/sdk=/abs/path/to/gopernicus/sdk
