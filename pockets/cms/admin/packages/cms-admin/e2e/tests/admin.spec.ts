@@ -215,12 +215,29 @@ test("list, create, edit every kind, save, publish, field error, delete", async 
   await expectNoCspViolations(page);
 });
 
+test("create and edit a non-Latin title without changing the ASCII slug", async ({ page }) => {
+  await open(page, "/content/article/new");
+  await page.getByLabel("Title").fill("العربية");
+  await page.getByRole("button", { name: "Create article" }).click();
+  await expect(heading(page, "العربية")).toBeVisible();
+  const slug = page.locator("#gp-entry-slug");
+  await expect(slug).toHaveValue(/^article(?:-\d+)?$/);
+  const originalSlug = await slug.inputValue();
+  await expect(page.locator("#gp-entry-slug-note")).toHaveText(`Saved as ${originalSlug}: the title does not produce an ASCII slug, so the content type was used.`);
+
+  await page.locator("#gp-entry-title").fill("日本語");
+  await expect(page.getByTestId("editor-state")).toHaveText(SAVED);
+  await page.reload();
+  await expect(page.locator("#gp-entry-title")).toHaveValue("日本語");
+  await expect(slug).toHaveValue(originalSlug);
+});
+
 test("create moves a taken slug to a free suffix and says so; a reserved slug is refused on the field", async ({ page }, info) => {
   const title = `Taken ${unique(info)}`;
   const first = await apiPost<{ slug: string }>(page, "/entries", { type: "page", title });
   await open(page, "/content/article/new");
-  // A title with no Latin letter or digit can make no slug: refused on the title.
-  await page.getByLabel("Title").fill("日本語");
+  // A title with no letter or digit is still refused.
+  await page.getByLabel("Title").fill("🎉");
   await page.getByRole("button", { name: "Create article" }).click();
   await expect(page.getByText("Title must contain at least one letter or digit.")).toBeVisible();
   await expect(page.getByLabel("Title")).toHaveAttribute("aria-invalid", "true");

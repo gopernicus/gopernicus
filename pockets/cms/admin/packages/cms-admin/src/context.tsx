@@ -19,15 +19,16 @@ export interface AdminContextValue {
   /** Leaves a notice for the next screen to show; null clears it. */
   setNotice(message: string | null): void;
   notice: string | null;
-  /** Leaves, for the editor that opens next, the slug the server moved a new entry to; null clears it. */
+  /** Leaves, for the editor that opens next, a slug the server assigned instead of the title-derived slug; null clears it. */
   setCreatedSlug(created: CreatedSlug | null): void;
   createdSlug: CreatedSlug | null;
 }
 
-/** A new entry whose slug the server moved off its title's (taken or reserved). */
+/** A new entry that received a fallback slug or was moved off a taken or reserved slug. */
 export interface CreatedSlug {
   id: string;
   slug: string;
+  usedTypeSlug: boolean;
 }
 
 export const AdminContext = createContext<AdminContextValue | null>(null);
