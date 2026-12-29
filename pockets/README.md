@@ -273,6 +273,15 @@ contract:
    create makes at most 50. See
    `pockets/cms/internal/inbound/cms/routes.go`'s `Mount` for the literal
    table.
+
+   `content.ContentType.Routable` defaults to `false`. Setting `RoutePrefix`
+   alone leaves entries without a public route. With the public site enabled,
+   adding this type to `cms.Config.Types` registers `GET /products/{slug}`.
+
+   ```go
+   product := content.ContentType{Slug: "product", Singular: "Product", Plural: "Products", Routable: true}
+   ```
+
 2. **`pockets.PrefixRegistrar`** (`pockets/routes.go`) wraps a
    `RouteRegistrar` and prefixes every path a pocket registers through it, so
    a host *can* mount a pocket under `/x/` without the pocket's cooperation:

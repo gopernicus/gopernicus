@@ -53,7 +53,9 @@ type ContentType struct {
 	Fields       []FieldDef // custom fields beyond the spine
 	Templates    []string   // supported template names; [0] = default
 	Hierarchical bool       // gates parent_id/menu_order (pages)
-	Routable     bool       // gets a public route
+	// Routable enables a public route for entries of this type.
+	// It defaults to false, even when RoutePrefix is set.
+	Routable bool
 	// RoutePrefix is the public URL prefix: one slug segment ("showcase" →
 	// /showcase/{slug}), RootPrefix ("/") for the site root, or "" for the
 	// default (hierarchical types at the root, the rest under their plural).
