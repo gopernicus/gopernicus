@@ -4,7 +4,15 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"runtime/debug"
 )
+
+func buildVersion(info *debug.BuildInfo, ok bool) string {
+	if !ok || info.Main.Version == "" || info.Main.Version == "(devel)" {
+		return "0.0.0-dev"
+	}
+	return info.Main.Version
+}
 
 func runVersion(args []string) int {
 	fs := flag.NewFlagSet("version", flag.ContinueOnError)
@@ -17,7 +25,7 @@ func runVersion(args []string) int {
 		return 1
 	}
 
-	fmt.Printf("gopernicus %s\n", version)
+	fmt.Printf("gopernicus %s\n", buildVersion(debug.ReadBuildInfo()))
 	fmt.Println(modulePath)
 	return 0
 }

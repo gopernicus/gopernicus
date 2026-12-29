@@ -10,14 +10,9 @@ import (
 	"os"
 )
 
-const (
-	// modulePath is this CLI's own module path — printed by `version` as the
-	// smallest end-to-end proof that dispatch works.
-	modulePath = "github.com/gopernicus/gopernicus/workshop/gopernicus"
-
-	// version is a placeholder until the module carries a real tag.
-	version = "0.0.0-dev"
-)
+// modulePath is this CLI's own module path — printed by `version` as the
+// smallest end-to-end proof that dispatch works.
+const modulePath = "github.com/gopernicus/gopernicus/workshop/gopernicus"
 
 // Run dispatches argv (without the program name) to a top-level command and
 // returns the process exit code.

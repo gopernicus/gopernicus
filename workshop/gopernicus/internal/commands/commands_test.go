@@ -3,6 +3,7 @@ package commands
 import (
 	"io"
 	"os"
+	"runtime/debug"
 	"strings"
 	"testing"
 )
@@ -60,13 +61,28 @@ func TestRetiredScaffoldVerbRejected(t *testing.T) {
 	}
 }
 
+func TestBuildVersion(t *testing.T) {
+	if got := buildVersion(nil, false); got != "0.0.0-dev" {
+		t.Errorf("missing build info: got %q", got)
+	}
+	for _, tc := range []struct{ version, want string }{
+		{"", "0.0.0-dev"},
+		{"(devel)", "0.0.0-dev"},
+		{"v0.10.3", "v0.10.3"},
+		{"v0.12.0-rc.1", "v0.12.0-rc.1"},
+	} {
+		info := &debug.BuildInfo{Main: debug.Module{Version: tc.version}}
+		if got := buildVersion(info, true); got != tc.want {
+			t.Errorf("module version %q: got %q, want %q", tc.version, got, tc.want)
+		}
+	}
+}
+
 func TestVersionOutput(t *testing.T) {
 	out := captureStdout(t, func() int { return Run([]string{"version"}) })
-	if !strings.Contains(out, version) {
-		t.Errorf("version output missing version %q: %q", version, out)
-	}
-	if !strings.Contains(out, modulePath) {
-		t.Errorf("version output missing module path %q: %q", modulePath, out)
+	want := "gopernicus " + buildVersion(debug.ReadBuildInfo()) + "\n" + modulePath + "\n"
+	if out != want {
+		t.Errorf("version output: got %q, want %q", out, want)
 	}
 }
 
